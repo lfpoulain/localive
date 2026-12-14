@@ -12,7 +12,9 @@ Localive reçoit la voix en WebSocket ou WebRTC. Parakeet transcrit la demande, 
 
 ## 🚀 Démarrer
 
-Prévoyez environ 9 Go pour les modèles. Sous Windows, installez `uv` avec `winget install --id=astral-sh.uv -e`, puis rouvrez PowerShell. Acceptez les conditions de la voix Phonon avec votre compte Hugging Face avant de lancer l’installation. [Accès à Phonon](https://huggingface.co/gradium/phonon-40m-fr) · [Installation sous Linux](docs/installation.md#linux)
+Prévoyez environ 9 Go pour les modèles. Sous Windows, installez `uv` avec `winget install --id=astral-sh.uv -e`, puis rouvrez PowerShell.
+
+> **Avant l’installation : un compte Hugging Face.** La voix Phonon est un modèle « à conditions ». Acceptez-les une fois sur [la page de Phonon](https://huggingface.co/gradium/phonon-40m-fr) avec votre compte Hugging Face (gratuit). L’installation télécharge Phonon avec ce compte : si elle s’arrête sur une demande de jeton, connectez-le (`.venv\Scripts\hf.exe auth login`, ou la variable `HF_TOKEN`) et relancez-la, ce qui est déjà téléchargé est gardé. [Les étapes](docs/installation.md#avant-de-commencer--la-voix-phonon) · [Installation sous Linux](docs/installation.md#linux)
 
 ```powershell
 git clone https://github.com/lfpoulain/localive.git
