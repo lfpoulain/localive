@@ -9,23 +9,11 @@ import pytest
 from localive import llm as live_errors
 from localive.asr import Transcript
 from localive.config import Config
-from localive.decision import Decision
-from localive.live import (
-    LOCAL_INSTRUCTIONS,
-    MAX_TOOL_ROUNDS,
-    TOOL_OUTPUT_LIMIT,
-    WEB_ON,
-    LiveSession,
-    Services,
-    Turn,
-    Utterance,
-    add_note,
-    chat_tools,
-    is_echo,
-    is_goodbye,
-    is_stop,
-)
+from localive.live import LiveSession, Services
+from localive.live_tools import TOOL_OUTPUT_LIMIT, Turn, chat_tools
 from localive.llm import ToolCall
+from localive.microphone import is_echo, is_goodbye, is_stop
+from localive.replies import LOCAL_INSTRUCTIONS, MAX_TOOL_ROUNDS, WEB_ON, add_note
 from localive.vad import Segmenter
 from tests.test_vad import FIXTURES, load_16k
 
@@ -64,7 +52,7 @@ SESSION = {
 async def test_wait_notice_only_during_slow_user_reply(client, monkeypatch, caplog, mode):
     from localive import live
 
-    monkeypatch.setattr(live, "WAIT_NOTICE_SECONDS", .08)
+    monkeypatch.setattr("localive.replies.WAIT_NOTICE_SECONDS", .08)
     c = client(script=["Voilà la réponse."], tts_seconds=.03)
     c.session.config.voice.wait_notice = mode != "off"
     c.chat.delay = 0 if mode == "fast" else .40
@@ -72,7 +60,7 @@ async def test_wait_notice_only_during_slow_user_reply(client, monkeypatch, capl
     caplog.set_level("INFO", logger="localive.live")
     now = time.monotonic()
     await c.session.on_user_text("Quel temps fera-t-il ?", timings={
-        "speech_end": now - .3, "transcript": now,
+        "speech_end": now - .3, "endpoint": now,
     })
     if mode == "interrupt":
         await asyncio.sleep(.02)
@@ -91,35 +79,41 @@ async def test_wait_notice_only_during_slow_user_reply(client, monkeypatch, capl
         assert spoken == ["Voilà la réponse."]
 
 
-async def test_wait_for_reply_holds_the_microphone_until_the_reply_speaks(client, monkeypatch):
-    from localive import live
+async def test_wait_for_reply_waits_for_playback_then_accepts_a_new_request(client, monkeypatch):
 
-    monkeypatch.setattr(live, "WAIT_NOTICE_SECONDS", .05)
-    c = client(script=["Voilà la réponse."], tts_seconds=.03)
+    monkeypatch.setattr("localive.replies.WAIT_NOTICE_SECONDS", .05)
+    c = client(script=["Voilà la réponse."], tts_seconds=.4)
     c.session.config.voice.wait_notice = True
     c.chat.delay = .40
     await c.session.start({"localive": {"wait_for_reply": True}})
-    loud = np.sin(np.arange(16000) / 3).astype(np.float32) * .5
+    loud = np.concatenate([load_16k(FIXTURES / "wake_clock.wav"), np.zeros(16000, np.float32)])
     held_during_notice = False
     now = time.monotonic()
     await c.session.on_user_text("Quel temps fera-t-il ?", timings={
-        "speech_end": now - .3, "transcript": now,
+        "speech_end": now - .3, "endpoint": now,
     })
-    assert c.session._mic_held
+    assert c.session.mic.held
     for _ in range(100):
         await asyncio.sleep(.01)
         if c.tts.texts and not c.session._reply_spoke:
-            held_during_notice = c.session._mic_held
+            held_during_notice = c.session.mic.held
             await c.session.on_audio(loud)  # a voice in the room while it thinks
-            assert not c.session.segmenter.speaking
-        if c.session._reply_spoke and not c.session._mic_held:
+            assert not c.session.mic.segmenter.speaking
+        if c.session._reply_spoke and c.session._reply_said:
             break
     assert held_during_notice
-    assert not c.session._mic_held  # the reply started: it can be interrupted
+    assert c.session._reply_said and c.session.mic.held
+    await c.session.on_audio(loud)
+    assert not c.session.mic.segmenter.speaking
     await c.wait_turn()
+    assert not c.session.mic.held and not c.of("session.input_transcript.delta")
     speaking = [e for e in c.of("voice.state") if e["state"] == "speaking"]
     assert [e["interjection"] for e in speaking] == [True, False]
     assert len(c.chat.calls) == 1
+    c.chat.delay = 0
+    await c.session.on_audio(loud)
+    await c.wait_turn(count=2)
+    assert len(c.chat.calls) == 2 and len(c.of("session.input_transcript.delta")) == 1
 
 
 @pytest.mark.parametrize("failure", ["error", "empty"])
@@ -134,23 +128,104 @@ async def test_wait_for_reply_reopens_the_microphone_after_a_failed_turn(client,
     if failure == "error":
         c.chat.stream = broken
     now = time.monotonic()
-    await c.session.on_user_text("Allume la lumière.", timings={"transcript": now})
+    await c.session.on_user_text("Allume la lumière.", timings={"endpoint": now})
     await c.wait_turn()
-    assert not c.session._mic_held
+    assert not c.session.mic.held
     assert c.tts.texts == [("Je n’ai pas pu obtenir de réponse du modèle.", "female")]
     assert c.of("voice.provider_warning")
 
 
-async def test_wait_for_reply_is_off_by_default_and_never_holds_for_an_announcement(client):
+async def test_wait_for_reply_can_be_switched_during_an_announcement(client):
     c = client(script=["Bonjour."])
     await c.session.start({})
-    await c.session.on_user_text("Bonjour.", timings={"transcript": time.monotonic()})
-    assert not c.session._mic_held
+    await c.session.on_user_text("Bonjour.", timings={"endpoint": time.monotonic()})
+    assert not c.session.mic.held
     await c.wait_turn()
     await c.session.handle({"type": "session.update", "session": {"localive": {
         "wait_for_reply": True}}})
     await c.session.announce("L'agent a terminé.")
-    assert not c.session._mic_held
+    assert c.session.mic.held
+    await c.session.handle({"type": "session.update", "session": {"localive": {
+        "wait_for_reply": False}}})
+    assert not c.session.mic.held
+    await c.session.handle({"type": "session.update", "session": {"localive": {
+        "wait_for_reply": True}}})
+    assert c.session.mic.held
+    await c.wait_turn(count=2)
+    assert not c.session.mic.held
+
+
+async def test_server_wait_cannot_be_cancelled_by_the_client_default(client):
+    c = client()
+    c.session.config.turn.wait_for_reply = True
+    await c.session.start({"localive": {"wait_for_reply": False}, "welcome_message": "Bonjour."})
+    assert c.session.mic.held
+    await c.session.handle({"type": "session.update", "session": {"localive": {
+        "wait_for_reply": False}}})
+    assert c.session.mic.held
+    await c.session.handle({"type": "session.input_audio.mute"})
+    await c.wait_turn()
+    assert not c.session.mic.held and c.session.muted
+
+
+async def test_wait_drops_a_second_request_already_in_the_input_queue(client):
+    c = client()
+    await c.session.start({"localive": {"wait_for_reply": True}})
+    speech = load_16k(FIXTURES / "wake_clock.wav")
+    await c.session.on_audio(np.tile(np.concatenate([speech, np.zeros(16000, np.float32)]), 2))
+    assert c.session.mic.utterances.qsize() == 2
+    await c.wait_turn()
+    assert len(c.of("session.input_transcript.delta")) == len(c.chat.calls) == 1
+    assert not c.session.mic.held
+
+
+async def test_wait_ignores_speech_during_client_tool_and_keeps_logs_private(client, caplog):
+    c = client([[ToolCall("x", "weather__read", '{"city":"VillePrivee"}')], "Il pleut."],
+               heard="Météo de ma résidence secondaire")
+    c.tool_answers["weather__read"] = {"result": "ResultatPrive"}
+    c.session.config.turn.wait_for_reply = True
+    loud = np.concatenate([load_16k(FIXTURES / "wake_clock.wav"), np.zeros(16000, np.float32)])
+    checked = False
+
+    async def receive(event):
+        nonlocal checked
+        if event.get("event", {}).get("item", {}).get("type") == "function_call":
+            assert c.session.microphone == "held"
+            await c.session.on_audio(loud)
+            assert c.session.mic.utterances.empty()
+            checked = True
+        await c._receive(event)
+
+    caplog.set_level("INFO", logger="localive.live")
+    c.session._raw_send = receive
+    await c.session.start({"tools": [WEATHER_TOOL], "localive": {"wait_for_reply": False}})
+    await c.session.on_audio(loud)
+    await c.wait_turn()
+    assert checked and c.session.microphone == "open"
+    assert c.session.last_audio_latency_ms is not None
+    assert len(c.of("session.input_transcript.delta")) == 1
+    assert "weather__read" in caplog.text
+    for private in ("résidence secondaire", "VillePrivee", "ResultatPrive"):
+        assert private not in caplog.text
+
+
+async def test_wait_for_reply_recovers_from_voice_failure(client):
+    from localive.tts import TtsError
+
+    async def broken(*args):
+        raise TtsError("panne de la voix")
+        yield  # pragma: no cover
+
+    c = client()
+    await c.session.start({"localive": {"wait_for_reply": True}})
+    c.session.s.tts = type("Broken", (), {"stream": broken})()
+    await c.session.on_user_text("Première demande.")
+    await c.wait_turn()
+    assert c.of("voice.provider_warning") and c.session.microphone == "open"
+    c.session.s.tts = c.tts
+    await c.session.on_user_text("Deuxième demande.")
+    await c.wait_turn(count=2)
+    assert c.audio_seconds() > 0 and c.session.microphone == "open"
 
 
 def test_wait_notice_rotation(client, monkeypatch):
@@ -177,16 +252,10 @@ class FakeChat:
         self.script = list(script)
         self.calls = []
         self.delay = 0.0  # seconds before the first token ("thinking")
-        self.models = []
-        self.reasoning_budgets = []
 
-    async def stream(self, messages, tools, result, max_tokens=None, model=None, url=None,
-                     reasoning_budget=0):
-        self.models.append(model)
+    async def stream(self, messages, tools, result, max_tokens=None):
         if max_tokens == 1:  # prompt-cache warm-up
-            assert reasoning_budget == 0
             return
-        self.reasoning_budgets.append(reasoning_budget)
         self.calls.append((list(messages), tools))
         step = self.script.pop(0) if self.script else "D'accord."
         if self.delay:
@@ -218,6 +287,9 @@ class FakeTranscriber:
     def __init__(self, text="Cornelius, quelle heure est-il ?"):
         self.text = text
 
+    async def start(self):
+        pass
+
     async def transcribe(self, audio):
         return Transcript(self.text, 0.01)
 
@@ -226,15 +298,16 @@ class Client:
     """A fake Cornelius: records events and answers tool calls like transport.ts."""
 
     def __init__(self, script=(), tts_seconds=0.3, heard="Cornelius, quelle heure est-il ?",
-                 arbiter=None, turn=None):  # fmt: skip
+                 turn=None):  # fmt: skip
         config = Config()
+        config.asr.enabled = True  # exercise the optional client transcript in protocol tests
         config.echo.enabled = False  # fake TTS output is not speech: AEC is tested in test_echo
         self.events: list[dict] = []
         self.chat = FakeChat(script)
         self.tts = FakeTts(tts_seconds)
         services = Services(
             config=config, http=None, transcriber=FakeTranscriber(heard), chat=self.chat,
-            tts=self.tts, make_segmenter=Segmenter, arbiter=arbiter, turn=turn,
+            tts=self.tts, make_segmenter=Segmenter, turn=turn,
         )  # fmt: skip
         self.session = LiveSession(services, self._receive)
         self.tool_answers = {"clock__read": {"status": "succeeded", "result": {"time": "14:05"}}}
@@ -294,7 +367,7 @@ async def client():
 async def test_hosted_search_waits_for_startup_within_tool_budget(client, monkeypatch):
     from unittest.mock import AsyncMock
 
-    from localive.live import ResponseDelegation
+    from localive.live_tools import ResponseDelegation
     from localive.searxng import SearxngManager
 
     c = client()
@@ -318,12 +391,12 @@ async def test_hosted_search_waits_for_startup_within_tool_budget(client, monkey
     call = ToolCall("w", "web_search", '{"query": "test"}')
     delegation = ResponseDelegation(session)
     await delegation.begin_response(first=True)
-    result = await session._web_search(delegation, call)
+    result = await session.exchange.web_search(delegation, call)
     assert "error" in json.loads(result["w"])
     query.assert_not_awaited()
     assert not manager.startup_task.done()
     session.config.search.timeout_s = 1
-    pending = asyncio.create_task(session._web_search(delegation, call))
+    pending = asyncio.create_task(session.exchange.web_search(delegation, call))
     await asyncio.sleep(0)
     assert not pending.done()
     release.set()
@@ -348,8 +421,6 @@ async def test_start_announces_session_and_streams_silence(client):
 
 async def test_spoken_question_with_tool_round_trip(client):
     c = client([[ToolCall("x", "clock__read", "{}")], "Il est quatorze heures cinq."])
-    c.session.config.brain.model = "Qwen3.5-4B.gguf"
-    c.session.config.brain.reasoning_level = "low"
     await c.session.handle({"type": "session.start", "session": SESSION})
     speech = load_16k(FIXTURES / "wake_clock.wav")
     silence = np.zeros(16000, dtype=np.float32)
@@ -379,14 +450,15 @@ async def test_spoken_question_with_tool_round_trip(client):
     }
     assert delegated["event_id"] and delegated["offset_ms"] >= 0
     first_response = c.of("response.event")[0]
-    assert c.events.index(heard) < c.events.index(delegated) < c.events.index(first_response)
+    [accepted] = c.of("voice.user_turn")
+    # The memory transcript may arrive on either side of the response.
+    assert c.events.index(accepted) < c.events.index(delegated) < c.events.index(first_response)
     assert all(e["delegation_id"] == delegated["delegation"]["id"] for e in c.of("response.event"))
     assert envelopes[3]["response"]["id"] == envelopes[4]["response"]["id"] != rid
     assert [e["sequence_number"] for e in envelopes] == [0, 1, 2, 0, 1]
     assert envelopes[1]["response_id"] == rid == envelopes[2]["response"]["id"]
     call_id = envelopes[1]["item"]["call_id"]
 
-    assert c.chat.reasoning_budgets == [32, 32]
     messages, tools = c.chat.calls[1]
     assert messages[-1] == {"role": "tool", "tool_call_id": call_id, "content": json.dumps(
         c.tool_answers["clock__read"])}  # fmt: skip
@@ -417,14 +489,15 @@ async def test_barge_in_flushes_audio_without_arbiter(client):
     for i in range(0, len(speech), 1280):
         await c.session.on_audio(speech[i : i + 1280])
         await asyncio.sleep(0)
+    await c.session.on_audio(np.zeros(16000, dtype=np.float32))
     for _ in range(50):
         await asyncio.sleep(0.02)
         if c.of("voice.interrupted"):
             break
     assert c.of("voice.interrupted")
     await asyncio.sleep(0.3)
-    assert not c.session.output.busy  # "Attends, stop." silences without a new answer
-    assert len(c.tts.texts) == 1
+    assert len(c.chat.calls) == 2  # Realtime1 hears the interruption itself.
+    assert c.chat.calls[-1][0][-1]["content"][0]["type"] == "input_audio"
 
 
 async def test_hard_stop_keeps_only_fully_played_sentences_in_next_prompt(client):
@@ -477,14 +550,19 @@ async def test_echo_of_own_voice_does_not_interrupt(client):
         tts_seconds=3.0,
         heard="il était une fois un petit chat",
     )
-    await c.session.handle({"type": "session.start", "session": SESSION})
+    await c.session.start({"localive": {"transcription": False}})
     await c.session.on_user_text("Raconte une histoire")
     await asyncio.sleep(0.2)
     speech = load_16k(FIXTURES / "other_person.wav")
+    # Use an actual acoustic copy instead of teaching a fake ASR the expected text.
+    for i in range(0, len(speech), 640):
+        c.session.echo.far_end(speech[i : i + 640])
+    speech = np.concatenate([speech * 0.32, np.zeros(16000, dtype=np.float32)])
     for i in range(0, len(speech), 1280):
         await c.session.on_audio(speech[i : i + 1280])
     await asyncio.sleep(0.2)
     assert not c.of("voice.interrupted")
+    assert len(c.chat.calls) == 1
 
 
 async def test_close_and_thinking_ack(client):
@@ -494,8 +572,8 @@ async def test_close_and_thinking_ack(client):
         {"type": "session.thinking.append", "event_id": "cam1", "content": "Une personne sourit."}
     )
     assert c.of("session.thinking.appended")[0]["client_event_id"] == "cam1"
-    assert "Une personne sourit." in c.session.context_note()  # per reply: cache-friendly
-    assert "Une personne sourit." not in c.session.system_prompt()
+    assert "Une personne sourit." in c.session.replies.context_note()  # per reply: cache-friendly
+    assert "Une personne sourit." not in c.session.replies.system_prompt()
     await c.session.handle({"type": "session.close"})
     assert c.of("session.closed")
     assert c.session.closed
@@ -511,7 +589,7 @@ async def test_session_update_replaces_tools_and_instructions(client):
     update = {"delegation": {"type": "responses", "responses": responses}}
     await c.session.handle({"type": "session.update", "session": update})
     assert [t["function"]["name"] for t in c.session.tools] == ["clock__read", "memory__recall"]
-    assert "Nouveau profil." in c.session.system_prompt()
+    assert "Nouveau profil." in c.session.replies.system_prompt()
     assert c.session.voice == "male"
 
 
@@ -523,8 +601,8 @@ async def test_web_search_runs_locally_with_sources(client, monkeypatch, other_t
 
     async def fake_searxng(http, config, query):
         queries.append(query)
-        await c.session._synthesis_done([c.session._turn["notice_id"]])
-        assert c.session._mic_held
+        await c.session.speech.wait_synthesized([c.session._turn["notice_id"]])
+        assert c.session.mic.held
         return [
             search.Result("Coupe du monde 2027", "https://fr.wikipedia.org/wiki/x", "En Australie.")
         ]
@@ -568,7 +646,7 @@ async def test_delegation_model_and_opt_in_metrics(client):
     session["delegation"] = {**SESSION["delegation"], "responses": {
         **SESSION["delegation"]["responses"], "model": "gpt-6-luna"}}  # fmt: skip
     await c.session.handle({"type": "session.start", "session": session})
-    assert c.session.brain == "qwen" and c.session.metrics
+    assert c.session.brain == "realtime1" and c.session.metrics
     await c.session.on_user_text("Salut")
     await c.wait_turn()
     for _ in range(20):
@@ -576,7 +654,7 @@ async def test_delegation_model_and_opt_in_metrics(client):
             break
         await asyncio.sleep(0.02)
     turn = c.of("localive.turn")[0]
-    assert turn["brain"] == "qwen" and turn["first_audio_ms"] is not None
+    assert turn["brain"] == "realtime1" and turn["first_audio_ms"] is not None
 
 
 async def test_metrics_are_never_sent_unless_asked(client):
@@ -588,34 +666,6 @@ async def test_metrics_are_never_sent_unless_asked(client):
     assert not c.of("localive.turn")
 
 
-class FakeArbiter:
-    def __init__(self, label, confidence=1.0, question="Tu veux que j'allume la lumière ?"):
-        self.label = label
-        self.confidence = confidence
-        self.seen = []
-        self.decided = asyncio.Event()
-        self.asked = []
-        self.plans = []
-        self.how = None  # plan to return (None: FIX for ADD, NOW for NEW)
-        self._question = question
-
-    async def decide(self, situation):
-        self.seen.append(situation)
-        self.decided.set()
-        return Decision(self.label, self.confidence, {self.label: self.confidence}, 5.0)
-
-    async def question(self, heard):
-        self.asked.append(heard)
-        return self._question
-
-    async def plan(self, situation, remaining, generating):
-        self.plans.append((situation.heard, remaining, generating))
-        return self.how or ("FIX" if self.label == "ADD" else "NOW"), 5.0
-
-    async def acknowledge(self, heard):
-        return "Je te donne Nantes juste après."
-
-
 async def speaking(c, seconds=2.0):
     for _ in range(int(seconds / 0.02)):
         await asyncio.sleep(0.02)
@@ -624,92 +674,9 @@ async def speaking(c, seconds=2.0):
     raise AssertionError("the assistant never started talking")
 
 
-async def test_arbiter_ignore_keeps_talking(client, caplog):
-    arbiter = FakeArbiter("IGNORE")
-    c = client(["Il était une fois un très long conte."], tts_seconds=2.0, arbiter=arbiter)
-    await c.session.handle({"type": "session.start", "session": SESSION})
-    start = time.monotonic()
-    caplog.set_level("INFO", logger="localive.live")
-    await c.session.on_user_text("Raconte une histoire",
-                                 timings={"speech_end": start - 0.4, "transcript": start})
-    await speaking(c)
-    c.session._utterances.put_nowait(Utterance(
-        0, 1600, np.zeros(1600, dtype=np.float32), time.monotonic(),
-        Transcript("Mm-hm.", 0.01), 300, False, True,
-    ))
-    await asyncio.wait_for(arbiter.decided.wait(), 2)
-    assert arbiter.seen[0].speaking and arbiter.seen[0].request == "Raconte une histoire"
-    assert not c.of("voice.interrupted") and c.session.output.busy
-    assert len(c.chat.calls) == 1
-    assert c.session._turn["speech_end"] == start - 0.4
-    assert "premier audio prêt" in caplog.text
-    assert not c.of("localive.turn")  # wire metrics are opt-in
-
-
-async def test_add_while_speaking_continues_without_cutting(client):
-    """ "Il fait beau à la porte Maillot ?" … « et Bordeaux ? » … the voice never stops."""
-    script = [
-        [ToolCall("x", "weather__read", '{"city": "Porte Maillot"}')],
-        "Hier à Porte Maillot, il faisait neuf degrés avec des averses. Prépare-toi pour une "
-        "journée humide, avec un ciel gris toute la journée.",
-        "Et à Bordeaux, il fait doux et ensoleillé.",
-    ]
-    c = client(script, tts_seconds=1.5, arbiter=FakeArbiter("ADD"))
-    c.tool_answers["weather__read"] = {"status": "succeeded", "result": {"c": 9}}
-    await c.session.start({"tools": [WEATHER_TOOL]})
-    await c.session.on_user_text("Il fait beau à la porte Maillot ?")
-    await speaking(c)
-    await c.session.on_user_text("Et Bordeaux ?")
-    await c.wait_turn(seconds=8)
-    assert not c.of("voice.interrupted")  # continuity: nothing was cut
-    said = [e["delta"].strip() for e in c.of("session.output_transcript.delta")]
-    assert said[0].startswith("Hier à Porte Maillot")
-    assert "Prépare-toi" not in " ".join(said)  # the next sentence was dropped, not half-said
-    assert said[-1] == "Et à Bordeaux, il fait doux et ensoleillé."
-    last_call = c.chat.calls[-1][0]
-    note = last_call[-1]["content"]
-    assert last_call[-1]["role"] == "user" and "Hier à Porte Maillot" in note
-    assert "Et Bordeaux ?" in note
-    # The interrupted turn keeps what was actually said, and its tool result.
-    assert {"role": "assistant", "content": said[0]} in last_call
-    assert any(m["role"] == "tool" and json.loads(m["content"]) == c.tool_answers["weather__read"]
-               for m in last_call)
-
-
-async def test_addition_on_a_long_answer_is_answered_after_it(client):
-    """7-day forecast for Bordeaux, « et Nantes ? »: finish Bordeaux, then Nantes."""
-    bordeaux = ("Lundi à Bordeaux, il fera beau. Mardi, des nuages arriveront. Mercredi, il "
-                "pleuvra un peu. Jeudi, retour du soleil. Vendredi, il fera doux.")  # fmt: skip
-    arbiter = FakeArbiter("ADD")
-    arbiter.how = "AFTER"
-    c = client([bordeaux, "Pour Nantes, la semaine sera pluvieuse."], tts_seconds=0.6,
-               arbiter=arbiter)  # fmt: skip
-    await c.session.handle({"type": "session.start", "session": SESSION})
-    await c.session.on_user_text("La météo de Bordeaux sur sept jours ?")
-    await speaking(c)
-    for _ in range(100):
-        if c.session._reply_written:
-            break
-        await asyncio.sleep(0)
-    await c.session.on_user_text("Et Nantes ?")
-    await c.wait_turn(seconds=15)
-    said = [e["delta"].strip() for e in c.of("session.output_transcript.delta")]
-    assert not c.of("voice.interrupted")
-    assert said[0] == "Lundi à Bordeaux, il fera beau."
-    assert said[1] == "Je te donne Nantes juste après."  # right after the current sentence
-    assert " ".join(said[2:-1]) == ("Mardi, des nuages arriveront. Mercredi, il pleuvra un peu. "
-                                    "Jeudi, retour du soleil. Vendredi, il fera doux.")  # fmt: skip
-    assert said[-1] == "Pour Nantes, la semaine sera pluvieuse."
-    remaining = arbiter.plans[0][1]
-    assert "Mardi" in remaining
-    last = c.chat.calls[-1][0]
-    assert last[-1]["role"] == "user" and last[-1]["content"].startswith("Et Nantes ?\n\n[")
-    assert "juste après" in last[-1]["content"]
-
-
 async def test_new_request_while_speaking_waits_for_the_end_of_the_sentence(client):
     c = client(["Une longue réponse qui parle. Et une deuxième phrase.", "Il est midi."],
-               tts_seconds=1.0, arbiter=FakeArbiter("NEW"))  # fmt: skip
+               tts_seconds=1.0)  # fmt: skip
     await c.session.handle({"type": "session.start", "session": SESSION})
     await c.session.on_user_text("Explique la relativité")
     await speaking(c)
@@ -720,46 +687,9 @@ async def test_new_request_while_speaking_waits_for_the_end_of_the_sentence(clie
     assert said == ["Une longue réponse qui parle.", "Il est midi."]
 
 
-@pytest.mark.parametrize("heard, label", [
-    ("C’est bon.", "STOP"),
-    ("C’est bon.", "IGNORE"),
-    ("Ok, ok, c'est bon, merci, stop.", "STOP"),
-    ("Je pense avoir tout ce qu'il me faut, on en reste là ?", "STOP"),
-])
-async def test_closure_depends_on_the_arbiter_and_stays_silent(client, heard, label):
-    arbiter = FakeArbiter(label)
-    c = client(["Une longue liste de légumes."], tts_seconds=4.0, arbiter=arbiter)
-    await c.session.handle({"type": "session.start", "session": SESSION})
-    await c.session.on_user_text("Donne cinquante légumes")
-    await speaking(c)
-    await c.session.on_user_text(heard)
-    assert [s.heard for s in arbiter.seen] == [heard]
-    assert not arbiter.plans
-    assert bool(c.of("voice.interrupted")) == (label == "STOP")
-    assert c.session.output.busy == (label == "IGNORE")
-    await asyncio.sleep(0.1)
-    assert len(c.chat.calls) == len(c.tts.texts) == 1
-
-
-async def test_unsure_asks_a_yes_no_question(client):
-    arbiter = FakeArbiter("NEW", confidence=0.4)
-    c = client(["Une longue réponse qui parle."], tts_seconds=1.0, arbiter=arbiter)
-    await c.session.handle({"type": "session.start", "session": SESSION})
-    await c.session.on_user_text("Raconte une histoire")
-    await speaking(c)
-    await c.session.on_user_text("Allume la lumière.")
-    await c.wait_turn(seconds=5)
-    assert arbiter.asked == ["Allume la lumière."]
-    assert c.tts.texts[-1][0] == "Tu veux que j'allume la lumière ?"
-    assert c.session.history[-1].messages == [
-        {"role": "user", "content": "Allume la lumière."},
-        {"role": "assistant", "content": "Tu veux que j'allume la lumière ?"},
-    ]  # the "oui" that follows reaches Qwen with this context
-
-
 async def test_add_while_thinking_merges_the_request(client):
-    c = client(["Il fera beau à Lyon."], arbiter=FakeArbiter("ADD"))
-    c.chat.delay = 0.3  # Qwen still thinking when the user adds something
+    c = client(["Il fera beau à Lyon."])
+    c.chat.delay = 0.3  # Realtime1 still thinking when the user adds something
     await c.session.handle({"type": "session.start", "session": SESSION})
     await c.session.on_user_text("Quel temps fera-t-il demain ?")
     await asyncio.sleep(0.05)
@@ -773,22 +703,8 @@ async def test_add_while_thinking_merges_the_request(client):
     }
 
 
-class GatedArbiter(FakeArbiter):
-    """Holds its decision until released, to observe the voice while it listens."""
-
-    def __init__(self, label):
-        super().__init__(label)
-        self.gate = asyncio.Event()
-
-    async def decide(self, situation):
-        await self.gate.wait()
-        return await super().decide(situation)
-
-
 async def test_speaking_over_lowers_the_voice_in_two_steps(client):
-    arbiter = GatedArbiter("IGNORE")
-    c = client(["Il était une fois un très long conte."], tts_seconds=4.0, heard="Euh attends",
-               arbiter=arbiter)  # fmt: skip
+    c = client(["Il était une fois un très long conte."], tts_seconds=4.0, heard="Euh attends")
     vad = c.session.config.vad
     await c.session.handle({"type": "session.start", "session": SESSION})
     await c.session.on_user_text("Raconte une histoire")
@@ -802,29 +718,25 @@ async def test_speaking_over_lowers_the_voice_in_two_steps(client):
     await asyncio.sleep(0.05)
     assert vad.duck_early_level in levels  # lowered as soon as a voice is heard
     assert c.session.output.target_gain == vad.duck_level  # a person: much quieter
-    arbiter.gate.set()
-    await asyncio.sleep(0.1)
-    assert c.session.output.target_gain == 1.0  # judged "not for me": full voice again
     assert not c.of("voice.interrupted")
 
 
-async def test_own_echo_does_not_keep_the_voice_low(client):
-    c = client(["Il était une fois un petit chat."], tts_seconds=3.0,
-               heard="il était une fois un petit chat", arbiter=FakeArbiter("IGNORE"))  # fmt: skip
-    await c.session.handle({"type": "session.start", "session": SESSION})
+async def test_interruption_never_starts_an_asr_pass_over_partial_speech(client):
+    from unittest.mock import AsyncMock
+
+    c = client(["Une histoire."], tts_seconds=3.0)
+    c.session.s.transcriber.transcribe = AsyncMock()
+    await c.session.start(SESSION)
     await c.session.on_user_text("Raconte une histoire")
     await speaking(c)
-    await asyncio.sleep(0.2)
     speech = load_16k(FIXTURES / "other_person.wav")
-    for i in range(0, 16000, 1280):
-        await c.session.on_audio(speech[i : i + 1280])
-        await asyncio.sleep(0)
-    await asyncio.sleep(0.1)
-    assert c.session.output.target_gain == 1.0
+    await c.session.on_audio(speech[:16000])
+    await asyncio.sleep(0)
+    c.session.s.transcriber.transcribe.assert_not_awaited()
 
 
 def test_output_ducking_ramps_fast_down_slow_up():
-    from localive.live import Output
+    from localive.playback import Output
 
     out = Output(None)
     out.push(np.full(16000, 0.5, dtype=np.float32))
@@ -859,7 +771,7 @@ async def test_smart_turn_ends_the_turn_early(client):
         if c.of("session.input_transcript.delta"):
             break
     assert c.of("session.input_transcript.delta")
-    assert c.session.segmenter.speaking is False
+    assert c.session.mic.segmenter.speaking is False
 
 
 async def test_smart_turn_waits_when_unfinished(client):
@@ -881,13 +793,15 @@ async def test_smart_turn_waits_when_unfinished(client):
         if c.of("session.input_transcript.delta"):
             break
     assert c.of("session.input_transcript.delta")
-    # Ended by the silence limit after Smart Turn said "not finished": Qwen is told so.
+    # Ended by the silence limit after Smart Turn said "not finished": Realtime1 is told so.
     await c.wait_turn()
-    assert any(m["role"] == "user" and "inachevée" in m["content"] for m in c.chat.calls[-1][0])
+    prompt = c.chat.calls[-1][0][-1]
+    assert prompt["role"] == "user" and prompt["content"][0]["type"] == "input_audio"
+    assert any("inachevée" in part.get("text", "") for part in prompt["content"])
 
 
 @pytest.mark.parametrize("resumed", [True, False])
-async def test_unfinished_transcript_reused_only_for_identical_microphone_range(client, resumed):
+async def test_only_committed_utterances_go_to_memory(client, resumed):
     from unittest.mock import AsyncMock
 
     from localive.vad import CHUNK
@@ -900,23 +814,22 @@ async def test_unfinished_transcript_reused_only_for_identical_microphone_range(
     first_pause = [1] * 6 + [0] * 6
     later = [1] * 2 + [0] * 10 if resumed else [0] * 4
     session.s.make_segmenter = lambda: Segmenter(ScriptedVad(first_pause + later))
-    asr = AsyncMock(side_effect=[Transcript("Un minuteur pour", 0.1),
-                                 Transcript("Un minuteur pour dix minutes.", 0.1)])
+    expected = "Un minuteur pour dix minutes." if resumed else "Un minuteur pour"
+    asr = AsyncMock(return_value=Transcript(expected, 0.1))
     session.s.transcriber.transcribe = asr
     await session.start({})
     await session.on_audio(np.zeros(len(first_pause) * CHUNK, dtype=np.float32))
-    await session._turn_task
-    assert asr.await_count == 1
+    await session.mic.turn_task
+    assert asr.await_count == 0
     # Deliver the remaining audio in one packet, including the final silence timeout.
     await session.on_audio(np.zeros(len(later) * CHUNK, dtype=np.float32))
     await c.wait_turn()
-    assert asr.await_count == (2 if resumed else 1)
-    expected = "Un minuteur pour dix minutes." if resumed else "Un minuteur pour"
+    assert asr.await_count == 1
     assert c.of("session.input_transcript.delta")[0]["delta"] == expected
 
 
 @pytest.mark.parametrize("resumed", [True, False])
-async def test_smart_turn_never_commits_a_stale_partial_transcript(client, resumed):
+async def test_smart_turn_never_commits_stale_audio(client, resumed):
     from types import SimpleNamespace
 
     c = client(turn=FakeTurn(0.95))
@@ -924,23 +837,25 @@ async def test_smart_turn_never_commits_a_stale_partial_transcript(client, resum
         speaking=True, utterance_start=0, pauses=1, silence_ms=224, voiced_ms=500,
         current_audio=lambda **kw: np.ones(1600, dtype=np.float32),
     )
-    c.session.segmenter = segmenter
-    started, release = asyncio.Event(), asyncio.Event()
+    c.session.mic.segmenter = segmenter
+    import threading
 
-    async def delayed_transcribe(audio):
+    started, release = threading.Event(), threading.Event()
+
+    def delayed_turn(audio):
         started.set()
-        await release.wait()
-        return Transcript("Je voudrais une pizza.", 0.1)
+        release.wait(2)
+        return 0.95, 10
 
-    c.session.s.transcriber.transcribe = delayed_transcribe
-    checking = asyncio.create_task(c.session._check_end_of_turn((0, 1)))
-    await started.wait()
+    c.session.s.turn = delayed_turn
+    checking = asyncio.create_task(c.session.mic._check_end_of_turn((0, 1)))
+    assert await asyncio.to_thread(started.wait, 2)
     # pauses only increases when a NEW silence begins, not when voice resumes.
     segmenter.silence_ms = 0 if resumed else 256
     segmenter.voiced_ms = 532
     release.set()
     await checking
-    assert c.session._utterances.empty()
+    assert c.session.mic.utterances.empty()
     assert segmenter.speaking
 
 
@@ -952,18 +867,18 @@ async def test_smart_turn_failure_restores_silence_fallback(client):
 
     c = client(turn=broken)
     limits = []
-    c.session.segmenter = SimpleNamespace(
+    c.session.mic.segmenter = SimpleNamespace(
         speaking=True, utterance_start=0, voiced_ms=500,
         current_audio=lambda **kw: np.ones(1600, dtype=np.float32),
         set_silence=limits.append,
     )
-    await c.session._check_end_of_turn((0, 1))
+    await c.session.mic._check_end_of_turn((0, 1))
     assert limits == [c.session.config.vad.silence_ms]
     assert c.of("voice.provider_warning")[0]["error"]["code"] == "turn_detection_failed"
 
 
 async def test_output_does_not_burst_old_audio_after_stall():
-    from localive.live import FRAME, RATE, Output
+    from localive.playback import FRAME, RATE, Output
 
     frames = []
 
@@ -983,7 +898,7 @@ async def test_output_does_not_burst_old_audio_after_stall():
 
 
 async def test_speech_generation_stays_close_to_playback(client):
-    from localive.live import MAX_QUEUED_AUDIO_S, RATE
+    from localive.playback import MAX_QUEUED_AUDIO_S, RATE
 
     class FastTts:
         closed = False
@@ -1022,7 +937,7 @@ async def test_session_close_awaits_dynamic_tasks(client):
             finished.set()
 
     task = asyncio.create_task(pending())
-    c.session._transcripts.add(task)
+    c.session.speech.transcripts.add(task)
     await asyncio.sleep(0)
     await c.session.close("test")
     assert task.done() and finished.is_set()
@@ -1032,7 +947,7 @@ async def test_turn_metrics_include_actual_endpoint_wait(client):
     c = client()
     c.session.metrics = True
     now = time.monotonic()
-    await c.session._report_turn({"speech_end": now - 0.45, "transcript": now,
+    await c.session._report_turn({"speech_end": now - 0.45, "endpoint": now,
                                   "first_audio": now + 0.2})
     metrics = c.of("localive.turn")[0]
     assert metrics["endpoint_ms"] == 450
@@ -1065,19 +980,16 @@ async def test_goodbye_mode_can_be_configured_per_session(client):
     assert len(c.chat.calls) == 1
 
 
-async def test_goodbye_in_the_speakers_own_echo_keeps_session_open(client):
-    c = client(tts_seconds=0.05)
+async def test_farewell_in_memory_never_ends_an_ongoing_turn(client):
+    c = client(tts_seconds=0.05, heard="Au revoir.")
     await c.session.start({"localive": {"end_on_goodbye": True}})
-    c.session._spoken_recent = "En français, on dit au revoir."
-    c.session.output.last_audible = time.monotonic()
-    for start, words in [(0, "Au revoir."), (16000, "Et en anglais ?")]:
-        c.session._utterances.put_nowait(Utterance(
-            start, start + 16000, np.zeros(16000, dtype=np.float32), time.monotonic(),
-            Transcript(words, 0.01), 300, False, False,
-        ))
+    await c.session.on_audio(np.concatenate([
+        load_16k(FIXTURES / "wake_clock.wav"), np.zeros(16000, np.float32)
+    ]))
     await c.wait_turn()
     assert not c.session.closed
-    assert [e["delta"] for e in c.of("session.input_transcript.delta")] == ["Et en anglais ?"]
+    assert [e["delta"] for e in c.of("session.input_transcript.delta")] == ["Au revoir."]
+    assert any(t["function"]["name"] == "localive__end" for t in c.chat.calls[0][1])
 
 
 @pytest.mark.parametrize("interrupt", [True, False], ids=["interrupted", "timeout"])
@@ -1122,27 +1034,6 @@ async def test_late_client_result_is_kept_for_the_next_question(client, interrup
     assert outputs == {calls["preview"]: {"image": "ready"}, calls["palette"]: {"color": "blue"}}
 
 
-async def test_closure_still_classified_if_reply_ended_during_utterance(client):
-    arbiter = FakeArbiter("STOP")
-    c = client(["Une liste de légumes."], tts_seconds=0.6,
-               heard="On a fait le tour, je crois.", arbiter=arbiter)  # fmt: skip
-    c.session.config.vad.barge_in_ms = 100_000  # exercise end-of-turn, not the early check
-    await c.session.handle({"type": "session.start", "session": SESSION})
-    await c.session.on_user_text("Donne cinquante légumes")
-    await speaking(c)
-    speech = load_16k(FIXTURES / "wake_clock.wav")
-    await c.session.on_audio(speech[:16000])
-    await c.wait_turn()  # the assistant finishes while the microphone utterance is still open
-    assert not arbiter.seen
-    await c.session.on_audio(np.concatenate([speech[16000:], np.zeros(16000, dtype=np.float32)]))
-    for _ in range(50):
-        if arbiter.seen:
-            break
-        await asyncio.sleep(0.02)
-    assert [s.heard for s in arbiter.seen] == ["On a fait le tour, je crois."]
-    assert len(c.chat.calls) == len(c.tts.texts) == 1
-
-
 @pytest.mark.parametrize("text", [
     "C'est bon pour la santé ?", "C'est bon ?", "Ok, c'est bon, et demain ?",
     "Stop le minuteur des pâtes", "Arrête la liste et dis-moi l'heure", "Ok, merci.",
@@ -1159,7 +1050,7 @@ def test_ends_open():
 
 
 def test_strip_echo_prefix():
-    from localive.live import strip_echo_prefix
+    from localive.microphone import strip_echo_prefix
 
     spoken = "Voici 50 mots : maison, lumière, soleil, vent, eau, arbre, table, chaise,"
     assert strip_echo_prefix("table, chaise. Coupe la liste après trois mots.", spoken) == (
@@ -1177,7 +1068,7 @@ def test_strip_echo_prefix():
 
 @pytest.mark.parametrize("heard", ["C'est bon merci.", "C'est bon. Merci beaucoup.", "Non merci."])
 def test_short_closure_is_not_echo_from_shared_politeness_words(heard):
-    from localive.live import strip_echo_prefix
+    from localive.microphone import strip_echo_prefix
 
     spoken = "Merci beaucoup pour votre question. C'est un bon exemple. Voici la suite."
     assert strip_echo_prefix(heard, spoken) == heard
@@ -1186,35 +1077,11 @@ def test_short_closure_is_not_echo_from_shared_politeness_words(heard):
 
 
 def test_echo_prefix_with_omitted_articles_preserves_following_request():
-    from localive.live import strip_echo_prefix
+    from localive.microphone import strip_echo_prefix
 
     spoken = "Voici des objets : une table, une chaise, une lampe, une porte."
     heard = "Table, chaise, lampe. Ferme la porte."
     assert not is_echo(strip_echo_prefix(heard, spoken), spoken)
-
-
-@pytest.mark.parametrize("heard", ["C'est bon merci.", "C'est bon. Merci beaucoup."])
-async def test_short_closure_reaches_transcript_and_arbiter_after_audio(client, heard):
-    arbiter = FakeArbiter("STOP")
-    c = client(["Une longue liste de légumes."], tts_seconds=4.0, arbiter=arbiter)
-    await c.session.handle({"type": "session.start", "session": SESSION})
-    await c.session.on_user_text("Donne cinquante légumes")
-    await speaking(c)
-    c.session._spoken_recent = "Merci beaucoup pour votre question. C'est un bon exemple."
-    c.session._over_utterance = 0
-    c.session.output.last_audible = time.monotonic()
-    c.session._utterances.put_nowait(Utterance(
-        0, 16000, np.zeros(16000, dtype=np.float32), time.monotonic(),
-        Transcript(heard, 0.01), 300, False, True,
-    ))
-    for _ in range(50):
-        if c.of("voice.interrupted"):
-            break
-        await asyncio.sleep(0.01)
-    assert [event["delta"] for event in c.of("session.input_transcript.delta")] == [heard]
-    assert [situation.heard for situation in arbiter.seen] == [heard]
-    assert c.of("voice.interrupted")
-    assert len(c.chat.calls) == 1  # closure stays silent rather than starting another answer
 
 
 async def test_any_delegation_model_is_answered_by_the_one_brain(client):
@@ -1223,38 +1090,17 @@ async def test_any_delegation_model_is_answered_by_the_one_brain(client):
     session["delegation"] = {**SESSION["delegation"], "responses": {
         **SESSION["delegation"]["responses"], "model": "gpt-6-luna"}}
     await c.session.handle({"type": "session.start", "session": session})
-    assert c.session.brain == "qwen"
-    assert c.session.brain_url == c.session.config.llm.url
+    assert c.session.brain == "realtime1"
+    assert c.session.config.brain.realtime_profile.id == "realtime1-fr"
 
 
-def test_tool_call_written_as_text_is_recovered():
-    from localive.llm import text_tool_call
-
-    names = {"clock__read", "lights__set"}
-    call = text_tool_call('lights__set{on:true,room:<|"|>cuisine<|"|>}', names)
-    assert call.name == "lights__set" and json.loads(call.arguments) == {
-        "on": True,
-        "room": "cuisine",
-    }
-    assert text_tool_call("clock__read()", names).arguments == "{}"
-    assert text_tool_call("Il est midi.", names) is None
-    assert text_tool_call("unknown()", names) is None
-
-
-async def test_truncated_written_call_never_reaches_cornelius(client, monkeypatch):
-    c = client()
-
-    async def stream(messages, tools, completion, **kwargs):
-        completion.text, completion.truncated = "clock__read()", True
-        yield completion.text
-
-    monkeypatch.setattr(c.chat, "stream", stream)
+async def test_prose_naming_a_tool_does_not_execute_an_action(client):
+    c = client(["clock__read()"])
     await c.session.start(SESSION)
-    await c.session.on_user_text("Quelle heure est-il ?")
+    await c.session.on_user_text("Comment se nomme la fonction ?")
     await c.wait_turn()
-    assert [e["event"]["type"] for e in c.of("response.event")] == [
-        "response.created", "response.failed"]
-    assert c.of("voice.provider_warning")[-1]["error"]["code"] == "engine_unavailable"
+    assert not any(e["event"]["type"] == "response.output_item.done"
+                   for e in c.of("response.event"))
 
 
 def test_helpers():
@@ -1308,7 +1154,7 @@ async def test_old_turns_are_dropped_to_fit_the_context_window(client):
 
 
 def test_reply_notes_never_add_a_second_system_message():
-    """Qwen3.5 and Gemma templates raise on a system message that is not first (HTTP 500)."""
+    """Some chat templates raise on a system message that is not first (HTTP 500)."""
     history_user = {"role": "user", "content": "Raconte une histoire."}
     messages = [{"role": "system", "content": "Tu es Cornelius."}, history_user]
     add_note(messages, "Réponds en anglais.")
@@ -1323,7 +1169,7 @@ def test_reply_notes_never_add_a_second_system_message():
 
 async def test_correction_while_speaking_sends_one_system_message_only(client):
     c = client(["Il était une fois un dragon. Il vivait dans une grotte. Il aimait les livres.",
-                "Once upon a time, a dragon."], tts_seconds=1.0, arbiter=FakeArbiter("ADD"))
+                "Once upon a time, a dragon."], tts_seconds=1.0)
     await c.session.handle({"type": "session.start", "session": SESSION})
     await c.session.on_user_text("Raconte une histoire.")
     await speaking(c)
@@ -1349,7 +1195,7 @@ async def test_speech_over_the_assistant_ends_on_words_not_smart_turn(client):
     """Over its own voice Smart Turn says "not finished" (3 s wait on every correction)."""
     turn = CountingTurn(0.1)  # would keep the sentence open until the 3 s silence limit
     c = client(["Il était une fois un dragon qui vivait dans une grotte très profonde."],
-               tts_seconds=8.0, arbiter=FakeArbiter("IGNORE"), turn=turn)
+               tts_seconds=8.0, turn=turn)
     await c.session.handle({"type": "session.start", "session": SESSION})
     await c.session.on_user_text("Raconte une histoire.")
     await speaking(c)
@@ -1368,14 +1214,8 @@ async def test_speech_over_the_assistant_ends_on_words_not_smart_turn(client):
     assert turn.calls == 0  # the mixed voices never reached Smart Turn
 
 
-def test_correction_note_asks_to_redo_the_whole_answer():
-    from localive.live import FIX_NOTE
-
-    assert "refais toute la réponse" in FIX_NOTE and "sans annoncer" in FIX_NOTE
-
-
 def test_system_prompt_is_stable_and_adapted_for_one_local_model(monkeypatch):
-    from localive.live import adapt_instructions
+    from localive.replies import adapt_instructions
 
     live = "\n".join([
         "Tu es Cornelius.",
@@ -1399,16 +1239,16 @@ async def test_public_session_keeps_custom_instructions_and_only_mentions_availa
     c = client()
     instructions = "Tu es le guide du musée.\nBackend tools are described by the curator."
     c.session.configure({"instructions": instructions, "tools": []})
-    prompt = c.session.system_prompt()
+    prompt = c.session.replies.system_prompt()
     assert instructions in prompt
     assert "memory__recall" not in prompt and "web_search" not in prompt
     c.session.configure({"tools": [{**CLOCK_TOOL, "name": "memory__recall"}]}, update=True)
-    assert "memory__recall" in c.session.system_prompt()
+    assert "memory__recall" in c.session.replies.system_prompt()
     c.session.configure({"tools": []}, update=True)
-    assert c.session.system_prompt() == prompt
+    assert c.session.replies.system_prompt() == prompt
 
 
-async def test_clock_and_camera_never_change_the_cached_system_prompt(client):
+async def test_clock_and_camera_never_change_the_cached_system_prompt(client, monkeypatch):
     import datetime as real_dt
 
     c = client(["D'accord."])
@@ -1420,48 +1260,40 @@ async def test_clock_and_camera_never_change_the_cached_system_prompt(client):
         def now(cls, tz=None):
             return real_dt.datetime(2030, 1, 1, 23, 59).astimezone()
 
-    import localive.live as live_module
+    import localive.replies as live_module
 
-    live_module.dt.datetime = Later
-    try:
-        await c.session.handle({"type": "session.thinking.append", "event_id": "c",
-                                "content": "Caméra locale : une tasse rouge."})
-        assert "23 h 59" not in c.session.system_prompt()
-        assert "23 h 59" in c.session.context_note()
-        assert "tasse rouge" in c.session.context_note()
-    finally:
-        live_module.dt.datetime = real_dt.datetime
+    monkeypatch.setattr(live_module.dt, "datetime", Later)
+    await c.session.handle({"type": "session.thinking.append", "event_id": "c",
+                            "content": "Caméra locale : une tasse rouge."})
+    assert "23 h 59" not in c.session.replies.system_prompt()
+    assert "23 h 59" in c.session.replies.context_note()
+    assert "tasse rouge" in c.session.replies.context_note()
 
 
-async def test_external_brain_receives_its_own_model_id():
-    from localive.config import LlmConfig
-    from localive.llm import ChatClient
+async def test_changed_schema_during_generation_invalidates_the_old_call(client):
+    c = client()
+    await c.session.start({"tools": [CLOCK_TOOL, WEATHER_TOOL]})
+    c.chat.script = [[ToolCall("old", "weather__read", '{"city":"Paris"}')], "D'accord."]
+    entered, release = asyncio.Event(), asyncio.Event()
+    stream = c.chat.stream
 
-    seen = {}
+    async def gated(messages, tools, result, **kwargs):
+        if kwargs.get("max_tokens") != 1 and not entered.is_set():
+            entered.set()
+            await release.wait()
+        async for piece in stream(messages, tools, result, **kwargs):
+            yield piece
 
-    class Response:
-        status = 200
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *_):
-            return False
-
-        @property
-        def content(self):
-            async def lines():
-                yield b"data: [DONE]\n"
-            return lines()
-
-    class Http:
-        def post(self, url, json, **_):
-            seen.update(json)
-            return Response()
-
-    client = ChatClient(Http(), LlmConfig(upstream_model="qwen3:8b"))
-    from localive.llm import Completion
-    async for _ in client.stream([{"role": "user", "content": "x"}], None, Completion(),
-                                 model="qwen"):
-        pass
-    assert seen["model"] == "qwen3:8b"
+    c.chat.stream = gated
+    await c.session.on_user_text("La météo à Paris ?")
+    await asyncio.wait_for(entered.wait(), 2)
+    replacement = {**WEATHER_TOOL, "parameters": {
+        "type": "object", "properties": {"postal_code": {"type": "string"}},
+        "required": ["postal_code"]}}
+    await c.session.handle({"type": "session.update", "session": {"tools": [replacement]}})
+    release.set()
+    await c.wait_turn()
+    assert all(e["event"]["type"] != "response.output_item.done" for e in c.of("response.event"))
+    messages, offered = c.chat.calls[1]
+    assert offered[0]["function"]["parameters"]["required"] == ["postal_code"]
+    assert "error" in json.loads(messages[-1]["content"])

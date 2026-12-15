@@ -9,12 +9,10 @@ def test_defaults_without_file(tmp_path, monkeypatch):
     assert config.server.port == 8787
     assert config.asr.model == "moondream/parakeet-ultra"
     assert config.voice.model == "hf://gradium/phonon-40m-fr"
-    assert config.llm.model == "qwen"
-    assert config.decision.model == config.brain.model  # the measured Qwen3-4B arbiter
-    assert config.decision.llama_dir == config.brain.extra_args == ""
-    assert config.routing.enabled and config.routing.gpu_layers == 99
-    assert config.routing.model == "models/decision/vllm-d3-mini-Q8_0.gguf"
-    assert config.routing.llama_dir == ".runtime/llama/b11960-vulkan"
+    assert config.llm.model == "realtime1"
+    assert config.brain.model.endswith("Realtime1-Mini-Thinker-FR-E192-IQ2_S.gguf")
+    assert config.llm.temperature == .6 and config.llm.max_tokens == 600
+    assert not hasattr(config, "decision") and not hasattr(config, "routing")
 
 
 def test_toml_overrides(tmp_path):
@@ -32,9 +30,8 @@ def test_toml_overrides(tmp_path):
     assert config.vad.silence_ms == 800
     assert config.llm.tool_timeout_s == 30.0
     assert config.brain.port == 9000
-    assert config.brain.extra_args == "--threads 4"
-    assert config.decision.model == "models/arbiter.gguf"
-    assert config.decision.llama_dir == "runtime/arbiter"
+    assert not hasattr(config.brain, "extra_args")
+    assert "decision" not in config.file_values
     assert config.voice.female == "Tiphaine"
     assert "alt_brain" not in config.file_values  # removed sections: ignored, then dropped
     assert "expert" not in config.file_values and not hasattr(config, "expert")
@@ -51,48 +48,28 @@ def test_invalid_settings_are_rejected(tmp_path, content):
         load_config(file)
 
 
-def test_missing_qwen_is_a_clear_error(tmp_path):
+def test_legacy_config_maps_to_local_realtime_without_external_endpoint(tmp_path):
     file = tmp_path / "localive.toml"
-    file.write_text('[brain]\nmodel = "models/absent.gguf"\n', encoding="utf-8")
-    with pytest.raises(FileNotFoundError, match="setup.ps1"):
-        load_config(file).finalize()
+    file.write_text(
+        '[brain]\nmodel = "models/old.gguf"\nllama_dir = ".runtime/llama/b11960-cpu"\n'
+        'extra_args = "-m other.gguf"\n[llm]\nurl = "https://example.invalid/v1"\n'
+        '[decision]\nassistant_name = "Iris"\nenabled = true\n[turn]\nwait_for_reply = true\n'
+        'goodbye_mode = "d3"\n[routing]\nenabled = true\n',
+        encoding="utf-8",
+    )
+    cfg = load_config(file).finalize()
+    assert cfg.brain.realtime_profile.id == "realtime1-fr"
+    assert cfg.brain.llama_dir == ".runtime/llama/b13331-cpu"
+    assert cfg.turn.wait_for_reply and cfg.turn.assistant_name == "Iris"
+    assert not {"routing", "decision"} & cfg.file_values.keys()
+    assert not cfg.file_values["llm"]
 
 
-@pytest.mark.parametrize(
-    "managed, enabled, dedicated",
-    [(True, True, True), (False, True, True), (True, False, True), (True, True, False)],
-)
-def test_missing_arbiter_override_is_rejected_only_when_used(tmp_path, managed, enabled, dedicated):
-    config = Config(root=tmp_path)
-    config.brain.model = "main.gguf"
-    (tmp_path / config.brain.model).touch()
-    config.brain.managed = managed
-    config.decision.enabled = enabled
-    config.decision.dedicated = dedicated
-    config.decision.model = "absent-arbiter.gguf"
-    if managed and enabled and dedicated:
-        with pytest.raises(FileNotFoundError, match="Arbiter model not found.*absent-arbiter"):
-            config.finalize()
-    else:
-        assert config.finalize() is config
-
-
-@pytest.mark.parametrize(
-    "section, key", [("decision", "model"), ("decision", "llama_dir"), ("brain", "extra_args")]
-)
-def test_runtime_model_overrides_must_be_strings(tmp_path, section, key):
-    file = tmp_path / "localive.toml"
-    file.write_text(f"[{section}]\n{key} = 123\n", encoding="utf-8")
-    with pytest.raises(ValueError, match=rf"{section}\.{key} must be of type str"):
-        load_config(file)
-
-
-def test_missing_default_arbiter_falls_back_to_the_brain(tmp_path):
-    config = Config(root=tmp_path)
-    config.brain.model = "models/other/brain.gguf"
-    (tmp_path / "models/other").mkdir(parents=True)
-    (tmp_path / config.brain.model).touch()
-    assert config.finalize().decision.model == ""  # inherit: Qwen3-4B is not installed
+def test_only_catalog_profiles_can_start():
+    cfg = Config()
+    cfg.brain.model = "models/custom.gguf"
+    with pytest.raises(ValueError, match="Realtime1"):
+        cfg.finalize()
 
 
 @pytest.mark.parametrize(
@@ -119,36 +96,3 @@ def test_missing_chosen_brain_falls_back_to_the_installed_one(tmp_path):
     (tmp_path / DEFAULT_BRAIN).touch()
     config = load_config(file).finalize()
     assert config.brain.model == DEFAULT_BRAIN  # starts: the admin page can pick another
-
-
-def test_ollama_brain_keeps_the_local_arbiter(tmp_path):
-    file = tmp_path / "localive.toml"
-    file.write_text('[brain]\nbackend = "ollama"\nexternal_model = "qwen3:8b"\n', encoding="utf-8")
-    config = load_config(file)
-    (tmp_path / config.decision.model).parent.mkdir(parents=True)
-    (tmp_path / config.decision.model).write_bytes(b"gguf")
-    config.finalize()
-    assert not config.brain.managed and config.llm.url == "http://127.0.0.1:11434/v1"
-    assert config.llm.upstream_model == "qwen3:8b" and config.local_arbiter
-    assert config.brain_identity() == "ollama:http://127.0.0.1:11434/v1:qwen3:8b"
-    config.decision.enabled = False  # classic mode: no decision model at all
-    assert not config.local_arbiter
-
-
-def test_other_server_needs_an_address(tmp_path):
-    file = tmp_path / "localive.toml"
-    file.write_text('[brain]\nbackend = "openai"\n', encoding="utf-8")
-    with pytest.raises(ValueError, match="adresse"):
-        load_config(file).finalize()
-
-
-@pytest.mark.parametrize(("backend", "expected"), [
-    ("localive", False), ("ollama", True), ("lmstudio", False), ("openai", False)])
-def test_thinking_is_turned_off_for_ollama(tmp_path, backend, expected):
-    config = Config(root=tmp_path)
-    config.brain.backend = backend
-    config.brain.external_url = "http://127.0.0.1:9/v1"
-    config.brain.managed = False
-    config.decision.enabled = False
-    config.finalize()
-    assert config.llm.no_thinking is expected

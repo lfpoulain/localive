@@ -17,7 +17,8 @@ python scripts/live_client.py --url ws://127.0.0.1:8787/live --save reponse.wav 
 ```
 
 Vous pouvez fournir vos propres WAV PCM 16 bits, avec une demande par fichier. Le client
-convertit l’entrée en mono 16 kHz et affiche les transcriptions. Sur une autre
+convertit l’entrée en mono 16 kHz et affiche la réponse. Ajoutez `--transcription`
+pour demander aussi le texte des demandes à Parakeet. Sur une autre
 machine, le script a uniquement besoin de Python, `aiohttp` et `numpy`. Utilisez
 l’adresse du serveur dans `--url` et, si un jeton est configuré, fournissez-le
 via la variable d’environnement `LOCALIVE_API_KEY`. L’option
@@ -63,23 +64,22 @@ prochaine question, tant que ce tour figure dans l’historique.
 
 Pour changer les outils en cours de session, envoyez `session.update` avec la liste
 complète des fonctions à conserver. Une mise à jour limitée aux consignes conserve
-le catalogue en place. Localive transmet les petits catalogues directement à Qwen
-et recalcule le besoin de tri chaque fois que vous modifiez la liste. [Seuils de sélection des outils](fonctionnement.md#sélection-des-outils)
+le catalogue en place. Realtime1 reçoit l’ensemble des outils déclarés par le client. [Traitement des outils](fonctionnement.md#sélection-des-outils)
 
-### Vocabulaire des appareils après transcription
+### Transcription facultative pour la mémoire
 
-Dans **Réglages → Écoute**, activez **Vocabulaire des appareils après transcription**,
-puis ouvrez une nouvelle conversation. Cornelius transmet déjà les noms et les alias
-des appareils sélectionnés dans Home Assistant. Si Parakeet écrit « allume le plafonnier U »,
-Localive peut ainsi proposer « Plafonnier Hue » au modèle pour choisir l’appareil.
-Les sous-titres affichent toujours la transcription entendue.
+Le client peut demander Parakeet dans `session.start` et modifier ce choix avec `session.update`, en WebSocket ou sur le canal de contrôle WebRTC.
 
-Localive utilise les identifiants autorisés par `parameters.properties.entityId.enum`
-de chaque outil `home_assistant__…`. La liste JSON en fin de description fournit les
-champs `id`, `name` et `aliases`. Une mise à jour des outils remplace ce vocabulaire.
-Les correspondances portent sur des mots entiers et privilégient le nom le plus long.
-Si deux appareils d’un même outil correspondent au même nom, Localive retire cet outil
-pour la demande et invite le modèle à demander une précision.
+```json
+{"type":"session.update","session":{"localive":{"transcription":true}}}
+```
+
+- Un booléen explicite prime sur `asr.enabled`, désactivé par défaut. Une mise à jour sans cette clé conserve le choix de la session.
+- Cornelius l’active pour la mémoire autorisée du profil. Avec `false`, Localive vide la file et ignore tout résultat tardif, y compris si la transcription est réactivée ensuite. Une phrase commencée avant l’autorisation est exclue.
+- Chaque demande vocale validée émet `voice.user_turn`. La réponse et les appels d’outils peuvent arriver avant la transcription. Ne bloquez aucune action en attendant son arrivée.
+- Pour chaque texte exploitable, `session.input_transcript.delta` porte `memory_only: true`, `start_ms` et `end_ms`. Les horodatages se rapportent à l’entrée audio. Utilisez-les pour replacer la demande dans la conversation. Une transcription tardive ne change ni l’état du micro ni la décision de raccrocher.
+- Un échec de chargement ou de transcription émet `voice.provider_warning`. Une file pleine, une transcription vide ou une fermeture peuvent laisser une demande sans texte. Les autres sessions restent indépendantes.
+- Les alias Home Assistant restent dans les définitions d’outils envoyées à Realtime1. L’option `asr.device_vocabulary` concerne les demandes écrites en interne. Le texte de Parakeet ne modifie aucun appel.
 
 ## Points d'entrée
 
@@ -110,7 +110,7 @@ acceptée : Localive apprend l'adresse du navigateur par ses vérifications de c
 
 | Événement | Prise en charge |
 |---|---|
-| `session.start` | Consignes, voix, `delegation.responses` (consignes, outils, modèle), `welcome_message` / `welcome_instructions`, `localive.metrics`, `localive.end_on_goodbye`, `localive.goodbye_mode`, `localive.wait_for_reply` |
+| `session.start` | Consignes, voix, `delegation.responses` (consignes, outils, modèle), `welcome_message` / `welcome_instructions`, `localive.metrics`, `localive.transcription`, `localive.end_on_goodbye`, `localive.wait_for_reply` |
 | `session.update` | Outils, consignes, voix, modèle de délégation et options `localive`. Confirmation `session.updated` |
 | `session.input_audio.append` | PCM16 16 kHz, blocs d'une seconde au plus (WebSocket seulement) |
 | `session.input_audio.mute` / `unmute` | Ignorer le micro ; répond `session.input_audio.muted` / `unmuted` |
@@ -123,27 +123,16 @@ acceptée : Localive apprend l'adresse du navigateur par ses vérifications de c
 
 ### Raccrocher à la voix
 
-Le serveur applique `turn.end_on_goodbye` (désactivé par défaut) et
-`turn.goodbye_mode` aux nouvelles connexions. Le mode `phrases` utilise les formules
-prédéfinies. Le mode `d3` utilise le décideur local, même avec un catalogue vide.
-Un client peut régler ces deux options dans `session.start` ou en cours d’appel.
+Le serveur applique `turn.end_on_goodbye` aux nouvelles connexions. Cette option est désactivée par défaut. Un client peut la modifier dans `session.start` ou en cours d’appel.
 
 ```json
-{"type":"session.update","session":{"localive":{"end_on_goodbye":true,"goodbye_mode":"d3"}}}
+{"type":"session.update","session":{"localive":{"end_on_goodbye":true}}}
 ```
 
-Après une formule de fin explicite, le client reçoit la transcription puis
-`session.closed` avec `reason: "user_goodbye"`. Localive ferme la WebSocket et,
-en WebRTC, la connexion média. Le client peut alors repasser en veille. En mode `d3`, la
-session reste ouverte pendant le chargement du modèle et si la décision est incertaine
-ou hors délai. `GET /health` expose `decision_model_state`, qui vaut `ready` après
-une décision de contrôle réussie.
+Si Cornelius fournit `conversation__end`, il garde la main sur le raccrochage. Pour les autres clients qui activent l’option, Realtime1 peut appeler `localive__end` après un adieu explicite. Localive émet alors `session.closed` avec `reason: "user_goodbye"`. Les anciennes valeurs de `goodbye_mode` restent acceptées. Aucune transcription n’est requise.
 
-En mode `d3`, « C’est bon » juste après un remerciement tient compte de la dernière
-réponse de l’assistant. Une simple formule de politesse permet de conclure en une
-décision. Une proposition d’action à confirmer laisse la conversation ouverte.
 
-Dans **Voix**, l’option **Parler pendant une attente** permet à Phonon de jouer
+Dans **Conversation**, l’option **Parler pendant une attente** permet à Phonon de jouer
 une courte phrase au plus une fois par demande lente. Si un appel au client est
 déjà parti et attend son résultat, la voix dit « J’attends le résultat ». Pendant la
 réflexion, elle choisit parmi les 12 phrases mélangées pour la session. Le journal
@@ -152,14 +141,21 @@ continuent à chronométrer la réponse elle-même.
 
 ### Attendre la réponse avant de réécouter
 
-Avec `localive.wait_for_reply` (désactivé par défaut, réglage serveur
-`turn.wait_for_reply`), Localive ignore le micro dès qu’il valide la fin d’une demande.
-Une voix dans la pièce ne peut alors ni interrompre ni remplacer la demande pendant
-la réflexion. Une phrase d’attente (« Je cherche ça… ») garde le micro fermé. Le premier
-son transmis de la réponse le rouvre et permet de l’interrompre. Si le modèle échoue
-ou termine sans réponse, Localive le signale à voix haute avant de réécouter. Si la
-synthèse vocale échoue aussi, le micro se rouvre à la fin du tour. L’accueil et les
-annonces du client laissent le micro ouvert.
+Localive applique ce mode si **le serveur ou le client** le demande. Le réglage serveur
+`turn.wait_for_reply` s’applique aussi aux sessions en cours. L’installateur l’active
+dans les nouvelles configurations. Si la clé est absente, le client décide.
+Un `false` de Cornelius ne peut pas annuler un `true` du serveur.
+
+Le micro est ignoré pendant la réflexion, les appels d’outils, les interjections et
+la lecture de toutes les phrases, y compris l’accueil et les annonces. « Stop » ne
+coupe donc pas la voix. Localive écarte les demandes audio supplémentaires déjà en attente.
+La transcription du tour accepté peut continuer pendant la lecture.
+Le micro se rouvre lorsque le tour se termine, après la dernière trame de parole
+côté serveur, ou en cas d’échec sans audio. Un micro coupé explicitement avec
+`session.input_audio.mute` reste coupé. Le serveur ne commande pas le micro physique
+et ne connaît pas la latence exacte du haut-parleur du client.
+
+Le client peut demander ce mode avec `session.start` ou le modifier pendant la session.
 
 ```json
 {"type":"session.update","session":{"localive":{"wait_for_reply":true}}}
@@ -177,7 +173,7 @@ de `output` pour un appel à un module de vélos.
 ```
 
 Pour un outil dont les paramètres forment un objet fermé (`additionalProperties: false`),
-Localive propose à Qwen un argument facultatif, `speak_summary`. Qwen peut le choisir si
+Localive propose à Realtime1 un argument facultatif, `speak_summary`. Realtime1 peut le choisir si
 le résumé d’un seul appel suffit pour répondre à toute la demande. Localive retire cet
 argument avant l’envoi au module. Le module conserve son schéma, son nom et ses arguments.
 Un outil qui déclare déjà une propriété de ce nom la conserve.
@@ -185,7 +181,7 @@ Un outil qui déclare déjà une propriété de ce nom la conserve.
 Après un succès, Phonon lit le résumé court (300 caractères maximum). Si
 `result.accepted` vaut `true` sans confirmation, la voix dit « La demande a été transmise ».
 Les erreurs, les données périmées, les appels multiples, les résultats sans résumé exploitable
-et les demandes qui nécessitent une interprétation suivent le circuit habituel avec Qwen.
+et les demandes qui nécessitent une interprétation suivent le circuit habituel avec Realtime1.
 Dans `localive.turn`, `direct_tool_reply: true` indique que le second passage a été économisé.
 
 ## Événements du serveur
@@ -194,34 +190,32 @@ Dans `localive.turn`, `direct_tool_reply: true` indique que le second passage a 
 |---|---|
 | `session.started`, `session.closed` | `session.id` ; `reason` |
 | `session.output_audio.delta` | Audio PCM16 16 kHz en temps réel, silence compris (WebSocket seulement) |
-| `session.input_transcript.delta` | Ce qui a été entendu, avec `start_ms` / `end_ms` |
+| `voice.user_turn` | Demande vocale validée, même sans Parakeet |
+| `session.input_transcript.delta` | Texte facultatif pour la mémoire, avec `memory_only`, `start_ms` et `end_ms` |
 | `session.output_transcript.delta` | Ce qui est dit, phrase par phrase, avec `start_ms` / `end_ms` |
 | `session.delegation.created` | La réponse est confiée au moteur de raisonnement. `offset_ms` situe la délégation, `delegation.id` l’identifie et `delegation.response_id` identifie sa première réponse |
 | `response.event` | Enveloppe : `response.created`, `response.output_item.done` (`function_call`, `arguments` en chaîne JSON), `response.completed`, et pour la recherche web `response.output_item.added` / `done` (`web_search_call`), `response.web_search_call.in_progress` / `searching` / `completed`, message avec annotations `url_citation` |
 | `voice.state` | Extension Localive pour l’orbe. États `listening`, `thinking`, `speaking`. L’état `thinking` est renouvelé pendant une attente prolongée. Avec `speaking`, `interjection: true` signale une phrase d’attente : la demande est toujours en cours. La réponse renvoie `speaking` avec `interjection: false` |
 | `voice.interrupted`, `voice.turn_completed` | Vider la lecture ; fin du tour |
 | `voice.provider_warning` | Problème non bloquant (outil, recherche, événement mal formé) |
-| `localive.turn` | Avec `session.localive.metrics = true`, délais en millisecondes et nombre d’outils retenus pour le tour |
+| `localive.turn` | Avec `session.localive.metrics = true`, délais en millisecondes et nombre d’outils transmis. `asr_ms` vaut `null` si la transcription est désactivée ou encore en cours. |
 | `error` | Code et message dans `error`, notamment `engine_not_ready` si les moteurs chargent encore ou `invalid_event` pour une configuration de session incorrecte |
 
 Les voix GPT-Live (`cedar`, `marin`…) sont traduites en voix masculine ou féminine
 (`voice.male_names` dans `localive.toml`).
 
 Pour afficher « Je réfléchis », utilisez `session.delegation.created`. Localive l’émet
-avant le tri des outils et la génération de Qwen, y compris pour une réponse parlée
+avant la génération de Realtime1, y compris pour une réponse parlée
 sans outil. Une délégation vers `responses` regroupe les appels successifs au modèle.
 Chacun commence par `response.created` dans une enveloppe `response.event` et se termine par
 `response.completed`, `response.incomplete` en cas d’interruption ou `response.failed` en cas
-d’échec. Après chaque prise de parole, `session.input_transcript.delta` contient le
-texte reconnu par Parakeet. Les sous-titres de l’assistant arrivent dans
+d’échec. La transcription des demandes est facultative. Les sous-titres de l’assistant arrivent dans
 `session.output_transcript.delta`. [Transcriptions Live](https://developers.openai.com/api/docs/guides/live-conversations)
 [Délégations Live](https://developers.openai.com/api/docs/guides/live-delegation)
 
 Pour mesurer un essai vocal avec votre propre client, ouvrez **Journal** dans
 l’administration. Pour chaque demande avec des outils, la ligne du tour indique
-si le routeur a été consulté, combien de schémas ont été transmis au modèle et le
-temps consacré au tri. La ligne « premier audio prêt » mesure le délai côté serveur
-entre la fin de parole estimée et le premier échantillon de réponse disponible.
-Elle détaille aussi le délai du test de raccrochage d3, le tri et l’attente du premier
-texte ou appel d’outil produit par le cerveau, en millisecondes, lorsque ces étapes ont eu lieu.
+combien de schémas ont été transmis au modèle. La ligne « premier audio prêt » mesure
+le délai côté serveur entre la fin de parole estimée et le premier échantillon de réponse
+disponible. Elle précise aussi le délai du premier texte ou appel d’outil du modèle.
 Le transport et la lecture sur le client s’ajoutent à ce délai.

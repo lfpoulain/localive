@@ -2,19 +2,24 @@
 
 <img src="docs/assets/banniere.svg" alt="Localive, passerelle vocale pour Cornelius" width="100%" />
 
-<h3>Un moteur vocal 100 % local pour Cornelius et vos applications.</h3>
+<h3>Localive 1.0 · Serveur vocal local pour Cornelius et vos applications</h3>
 
-<p><a href="docs/installation.md">Installation</a> · <a href="docs/cornelius.md">Brancher Cornelius</a> · <a href="docs/protocole.md">API Live</a> · <a href="docs/mesures.md">Mesures</a></p>
+<p><a href="docs/installation.md">Installation</a> · <a href="docs/installation.md#passer-à-localive-10">Mise à jour</a> · <a href="docs/cornelius.md">Brancher Cornelius</a> · <a href="docs/protocole.md">API Live</a> · <a href="CHANGELOG.md">Nouveautés</a></p>
 
 </div>
 
-Localive reçoit la voix en WebSocket ou WebRTC. Parakeet transcrit la demande, Qwen utilise les outils de votre application et Phonon répond en français. Vous pouvez interrompre la réponse en parlant. Avec un grand catalogue, d3-mini sélectionne les outils utiles à chaque tour.
+Localive relie le miroir et les satellites de Cornelius à **Realtime1-Mini-Thinker** de Fish Audio. Le modèle reçoit directement la voix et les outils de Cornelius. **Phonon** (`ptts` 0.9) lit la réponse sur le processeur avec Ninon ou Lucien. Quand le profil autorise la [mémoire de Cornelius](docs/cornelius.md#mémoire-de-cornelius), Parakeet transcrit les demandes en parallèle. Les clients WebRTC et WebSocket utilisent la même logique de conversation.
 
-**Écoute directe de la voix (nouveau).** Avec Realtime1-Mini-Thinker de Fish Audio, le cerveau entend directement votre phrase au lieu de lire sa transcription. Nous en publions des versions françaises allégées, de 10,3 et 7,5 Go, sur [Hugging Face](https://huggingface.co/lfpoulain/Realtime1-Mini-Thinker-FR-GGUF), à télécharger d’un clic depuis la page Cerveau. [Comment ça marche](docs/fonctionnement.md#écoute-directe-de-la-voix).
+La version française **LFP E192** est proposée par défaut. La page **Realtime1** propose aussi [LFP Light E128](https://huggingface.co/lfpoulain/Realtime1-Mini-Thinker-FR-GGUF) et la version originale de Fish Audio. [Tailles et installation](docs/installation.md#choisir-realtime1)
+
+Dans **Conversation**, activez **Attendre la fin de la réponse avant de réécouter** pour ignorer le micro pendant la réflexion, les outils et toute la lecture. Cette option est activée à la première installation. [Fonctionnement du micro](docs/protocole.md#attendre-la-réponse-avant-de-réécouter)
+
+> [!IMPORTANT]
+> **Vous utilisez déjà Localive 0.x ?** La version 1.0 prend uniquement en charge Realtime1 en local. Sauvegardez vos réglages puis [suivez la procédure de mise à jour](docs/installation.md#passer-à-localive-10) pour installer le moteur audio et actualiser les voix.
 
 ## 🚀 Démarrer
 
-Prévoyez environ 9 Go pour les modèles. Sous Windows, installez `uv` avec `winget install --id=astral-sh.uv -e`, puis rouvrez PowerShell.
+Prévoyez environ 13 Go pour les modèles avec E192, en plus de l’environnement Python. Sous Windows, installez `uv` avec `winget install --id=astral-sh.uv -e`, puis rouvrez PowerShell.
 
 > **Avant l’installation : un compte Hugging Face.** La voix Phonon est un modèle « à conditions ». Acceptez-les une fois sur [la page de Phonon](https://huggingface.co/gradium/phonon-40m-fr) avec votre compte Hugging Face (gratuit). L’installation télécharge Phonon avec ce compte : si elle s’arrête sur une demande de jeton, connectez-le (`.venv\Scripts\hf.exe auth login`, ou la variable `HF_TOKEN`) et relancez-la, ce qui est déjà téléchargé est gardé. [Les étapes](docs/installation.md#avant-de-commencer--la-voix-phonon) · [Installation sous Linux](docs/installation.md#linux)
 
@@ -35,7 +40,7 @@ Pour entendre une première réponse sans écrire de client, envoyez le [WAV de 
 
 ## 🔒 Confidentialité
 
-Par défaut, la voix et les réponses sont traitées sur votre machine. Le journal local conserve les transcriptions et des extraits de résultats d’outils. Photon transmet des statistiques techniques à `api.moondream.ai`, sans audio ni texte. La recherche web et les modèles distants optionnels envoient les requêtes aux services choisis.
+Par défaut, la voix et les réponses sont traitées sur votre machine. Le journal courant indique les délais et le nom des outils. Le mode de diagnostic `-v` peut aussi enregistrer les transcriptions, arguments et résultats. Le cache local conserve les consignes et les définitions d’outils du dernier démarrage de conversation. Photon transmet des statistiques techniques à `api.moondream.ai`, sans audio ni texte. Si elle est activée, la recherche web transmet les requêtes aux moteurs configurés dans SearXNG.
 
 ## 📜 Licence
 
@@ -47,9 +52,8 @@ Le code est distribué sous [PolyForm Noncommercial 1.0.0](LICENSE). Les modèle
 | Modèle | Rôle | Licence |
 |---|---|---|
 | [Phonon 40m-fr](https://huggingface.co/gradium/phonon-40m-fr) | Voix | CC BY-NC 4.0, à conditions |
-| [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) via Photon | Transcription | Poids CC BY 4.0 ; moteur Photon et noyaux CUDA propriétaires (M87 Labs) |
-| [Qwen3-4B-Instruct-2507](https://huggingface.co/Qwen/Qwen3-4B-Instruct-2507) | Conversation et arbitrage des interruptions | Apache 2.0 |
-| [d3-mini Q8_0](https://huggingface.co/ggml-org/vllm-d3-mini-GGUF) | Sélection des outils et raccrochage vocal optionnel | Apache 2.0 |
+| [Parakeet Ultra](https://huggingface.co/moondream/parakeet-ultra) via Photon | Transcription facultative | Poids CC BY 4.0, moteur Photon et noyaux CUDA propriétaires (M87 Labs) |
+| [Realtime1-Mini-Thinker](https://huggingface.co/ggml-org/Realtime1-Mini-Thinker-GGUF) et [versions LFP](https://huggingface.co/lfpoulain/Realtime1-Mini-Thinker-FR-GGUF) | Conversation et appels d’outils | Fish Audio Community License 1.1 |
 | [Smart Turn v3.2](https://huggingface.co/pipecat-ai/smart-turn-v3) | Fin de tour | BSD 2-Clause |
 | [Silero VAD v5](https://github.com/snakers4/silero-vad) | Détection de voix | MIT (fourni dans `src/localive/assets`) |
 | [SearXNG](https://github.com/searxng/searxng) | Recherche web | AGPL-3.0 (image Docker officielle, non modifiée) |

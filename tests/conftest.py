@@ -2,7 +2,7 @@
 
 import pytest
 
-from localive import live
+from localive import replies as live
 
 
 @pytest.fixture(autouse=True)

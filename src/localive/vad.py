@@ -106,6 +106,9 @@ class Segmenter:
 
     def reset(self) -> None:
         self.vad.reset()
+        # Discard partial frames too, but keep the absolute microphone timeline.
+        if hasattr(self, "_pending"):
+            self.position += len(self._pending)
         self.preroll.clear()
         if hasattr(self, "lookback"):
             self.lookback.clear()
@@ -119,6 +122,11 @@ class Segmenter:
         self._silence = 0
         self._candidate = 0
         self.pauses = 0  # silences started in the current utterance (one check per pause)
+
+    @property
+    def input_position(self) -> int:
+        """Include samples buffered for the next VAD frame on a change of consent."""
+        return self.position + len(self._pending)
 
     @property
     def utterance_start(self) -> int:

@@ -5,8 +5,9 @@ import time
 import numpy as np
 import pytest
 
-from localive.live import Utterance, chat_tools
+from localive.live_tools import chat_tools
 from localive.llm import ToolCall
+from localive.microphone import Utterance
 from localive.vocabulary import device_vocabularies, match_devices
 from tests.test_live import CLOCK_TOOL, Client
 
@@ -66,13 +67,17 @@ async def test_option_preserves_spoken_transcript_and_history(enabled, tmp_path)
     raw = control([HALL], [HALL["id"]])
     try:
         await s.start({"delegation": {"responses": {"tools": [raw]}}})
-        s._utterances.put_nowait(Utterance(0, 16000, np.zeros(16000, dtype=np.float32),
-                                           time.monotonic(), None, 300, False, False))
+        s.mic.utterances.put_nowait(Utterance(0, 16000, np.zeros(16000, dtype=np.float32),
+                                           time.monotonic(), 300, False))
         await c.wait_turn()
         assert [event["delta"] for event in c.of("session.input_transcript.delta")] == [heard]
-        prompt = c.chat.calls[0][0][-1]["content"]
-        assert prompt.startswith(heard) and (HALL["id"] in prompt) == enabled
-        assert s.history[-1].messages[0] == {"role": "user", "content": heard}
+        # Memory transcription never rewrites the spoken request or restarts generation.
+        prompt = c.chat.calls[-1][0][-1]["content"]
+        assert prompt[0]["type"] == "input_audio"
+        notes = " ".join(part.get("text", "") for part in prompt)
+        assert HALL["id"] not in notes
+        assert len(c.chat.calls) == 1
+        assert s.history[-1].messages[0]["content"] == [prompt[0]]
     finally:
         await s.close("test_end")
 

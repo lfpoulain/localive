@@ -3,7 +3,6 @@
 import asyncio
 import fractions
 import json
-from unittest.mock import AsyncMock
 
 import numpy as np
 import pytest
@@ -17,9 +16,10 @@ from aiortc.mediastreams import MediaStreamError  # noqa: E402
 
 from localive.config import Config  # noqa: E402
 from localive.live import Services  # noqa: E402
-from localive.routing import RouteDecision  # noqa: E402
+from localive.llm import ToolCall  # noqa: E402
 from localive.server import App  # noqa: E402
 from localive.vad import Segmenter  # noqa: E402
+from localive.webrtc import OutputTrack  # noqa: E402
 from tests.test_live import FakeChat, FakeTranscriber, FakeTts  # noqa: E402
 from tests.test_vad import FIXTURES, load_16k  # noqa: E402
 
@@ -31,6 +31,27 @@ SESSION = {
         {"type": "session.started"}, {"type": "session.closed"}, {"type": "error"}]}},
     "delegation": {"type": "responses", "responses": {"instructions": "", "tools": []}},
 }
+
+
+async def test_webrtc_speech_pending_tracks_the_last_voice_frame_not_trailing_silence():
+    track = OutputTrack()
+    silence = np.zeros(640, np.float32)
+    track.push(silence)
+    assert not track.speech_pending
+    track.push(silence + .1)
+    track.push(silence)
+    for _ in range(4):
+        assert track.speech_pending
+        await track.recv()
+    assert not track.speech_pending
+    track.push(silence + .1)
+    track.clear()
+    assert not track.speech_pending
+    track.push(silence + .1)
+    for _ in range(25):
+        track.push(silence)
+    assert not track.speech_pending
+    track.stop()
 
 
 class Microphone(MediaStreamTrack):
@@ -77,17 +98,17 @@ async def test_webrtc_session_like_openai(path, trickle, goodbye_mode):
     chat = FakeChat(["Il est quatorze heures."])
     instance = make_app(chat)
     instance.config.turn.end_on_goodbye = goodbye_mode is not None
-    if goodbye_mode:
-        instance.config.turn.goodbye_mode = goodbye_mode
     session_config = SESSION
     if goodbye_mode == "d3":
         catalog = [{"type": "function", "name": f"tool_{i}", "parameters": {"type": "object"}}
                    for i in range(6)]
         session_config = {**SESSION, "delegation": {"type": "responses",
                                                     "responses": {"tools": catalog}}}
-        instance.services.router = AsyncMock()
-        instance.services.router.decide.side_effect = [RouteDecision([]), RouteDecision([], True)]
-        instance.services.router.should_hang_up.return_value = True
+        session_config["localive"] = {"goodbye_mode": "d3"}  # older client preference
+    session_config = {
+        **session_config,
+        "localive": {**session_config.get("localive", {}), "transcription": not goodbye_mode},
+    }
     web_app = instance.build()
     web_app.on_startup.clear()
     speech = load_16k(FIXTURES / "wake_clock.wav")
@@ -145,8 +166,8 @@ async def test_webrtc_session_like_openai(path, trickle, goodbye_mode):
                     if any(e["type"] == "voice.turn_completed" for e in events):
                         break
                 kinds = [e["type"] for e in events]
-                assert "session.input_transcript.delta" in kinds
-                assert kinds.index("session.input_transcript.delta") < kinds.index(
+                assert ("session.input_transcript.delta" in kinds) == (not goodbye_mode)
+                assert kinds.index("voice.user_turn") < kinds.index(
                     "session.delegation.created") < kinds.index("session.output_transcript.delta")
                 assert "session.delegation.created" not in [e["type"] for e in channel_events]
                 assert "session.output_transcript.delta" in kinds
@@ -155,9 +176,7 @@ async def test_webrtc_session_like_openai(path, trickle, goodbye_mode):
                 assert max(heard, default=0) > 0.05  # the assistant's voice reached the browser
                 assert any(e["type"] == "session.started" for e in channel_events)
                 if goodbye_mode:
-                    farewell = ("Je file, on se reparle demain." if goodbye_mode == "d3"
-                                else "OK, c’est bon, merci.")
-                    instance.services.transcriber.text = farewell
+                    chat.script.append([ToolCall("bye", "localive__end", "{}")])
                     mic.samples = np.concatenate([np.zeros(mic.pts + 3200, np.int16),
                                                   (speech * 32767).astype(np.int16)])
                 else:
@@ -168,9 +187,6 @@ async def test_webrtc_session_like_openai(path, trickle, goodbye_mode):
                 channel_reasons = [e["reason"] for e in channel_events
                                    if e["type"] == "session.closed"]
                 assert channel_reasons == reasons
-                if goodbye_mode == "d3":
-                    assert instance.services.router.decide.await_count == 2
-                    instance.services.router.should_hang_up.assert_awaited_once()
                 assert ws.closed
             assert session_id not in instance.rtc  # cleaned up
     finally:

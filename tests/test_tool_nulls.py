@@ -2,7 +2,7 @@
 
 import json
 
-from localive.live import chat_tools, fill_nulls, tool_nulls
+from localive.live_tools import chat_tools, fill_nulls, tool_nulls
 
 # Shape of Cornelius's alarms__set (OpenAI strict: every key required, null allowed).
 ALARMS = {
@@ -55,7 +55,7 @@ def test_incomplete_client_schema_keeps_recognizable_nullable_keys():
 
 
 def test_the_time_in_a_tool_description_does_not_break_the_prompt_cache():
-    from localive.live import stable_description, tools_tell_time
+    from localive.live_tools import stable_description, tools_tell_time
 
     text = ("Règle un réveil (« dans 20 minutes »). Nous sommes mardi 10 novembre 2026 à 17:03, "
             "heure du foyer. kind : alarm pour un réveil à une heure (07:00).")

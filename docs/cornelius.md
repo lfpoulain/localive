@@ -8,11 +8,12 @@ serveur Live comme un autre. Aucun module ni correctif n'est nécessaire.
 1. Dans Cornelius : **Administration → Mise en route → Voix de Cornelius**, fournisseur de la
    conversation **OpenAI**.
 2. Dans **Serveur Live**, collez l'adresse de Localive. L'administration de Localive l'affiche
-   dans **Connecter un client → Cornelius**. Utilisez `http://127.0.0.1:8787/v1` si les
+   dans **Accueil** et **Cornelius**. Utilisez `http://127.0.0.1:8787/v1` si les
    deux tournent sur la même machine.
-3. **Clé OpenAI** : Cornelius exige `OPENAI_API_KEY` pour utiliser un serveur Live. Gardez la
-   vôtre si vous en avez une (d'autres fonctions de Cornelius s'en servent) ; sinon, n'importe
-   quelle valeur. Cornelius l'envoie à Localive, jamais à OpenAI pour la conversation.
+3. Cornelius envoie la valeur de **Clé OpenAI** (`OPENAI_API_KEY`) à Localive.
+   Pour une installation entièrement locale, utilisez un jeton dédié à Localive.
+   Si d’autres fonctions de Cornelius utilisent cette clé, vérifiez leur configuration
+   avant de la remplacer.
 
 Le réglage s'applique à la conversation suivante. Elle apparaît sur l'accueil de
 l'administration de Localive.
@@ -22,11 +23,12 @@ l'administration de Localive.
 
 ## Cornelius sur une autre machine
 
-Dans l'administration de Localive, **Serveur et sécurité** :
+Dans l'administration de Localive, **Serveur** :
 
 1. **Adresse d'écoute** : `0.0.0.0` (tout le réseau local).
-2. **Jeton d'accès** : choisissez un jeton, et mettez **la même valeur** dans `OPENAI_API_KEY`
-   chez Cornelius (Cornelius envoie sa clé comme jeton).
+2. Choisissez un **jeton d’accès** dédié et mettez **la même valeur** dans `OPENAI_API_KEY`
+   chez Cornelius. En HTTP, celui-ci circule en clair. Évitez de transmettre une clé
+   de service externe sur cette connexion.
 3. Redémarrez Localive (bouton en haut de l'administration).
 
 Dans Cornelius, utilisez alors l'adresse réseau affichée par Localive, par exemple
@@ -51,8 +53,22 @@ doit pouvoir joindre la machine Localive. Aucun serveur STUN extérieur n'est co
   comme avec OpenAI : Localive les appelle et attend leur résultat.
 - La recherche web (module Web de Cornelius) passe par SearXNG, sur la machine Localive.
 - Le modèle de délégation choisi dans Cornelius est ignoré : Localive répond avec le
-  modèle de raisonnement choisi dans son administration (page Cerveau).
+  profil choisi dans **Realtime1**.
 - Les voix GPT-Live (Cedar, Marin…) deviennent la voix masculine ou féminine de Localive.
+
+## Mémoire de Cornelius
+
+L’activation automatique nécessite une version de Cornelius qui envoie [`session.localive.transcription`](protocole.md#transcription-facultative-pour-la-mémoire). Activez la mémoire dans le profil Cornelius et configurez le fournisseur d’extraction. Laissez **Transcrire les demandes avec Parakeet** désactivé dans Localive si les autres clients n’ont pas besoin de texte. Un client qui ne transmet pas ce signal conserve la valeur par défaut du serveur.
+
+Cornelius demande la transcription quand la personne est seule, reconnue et autorisée. Un satellite utilise le profil qui lui est associé. Une reconnaissance en cours de conversation peut activer Parakeet. La perte d’autorisation arrête les nouvelles transcriptions et écarte les résultats en attente. Seul un booléen est nécessaire pour ce signal. Cornelius garde les contrôles d’identité et d’attribution des paroles.
+
+L’accueil de Localive affiche l’état de **Parakeet** par session. Le premier chargement peut prendre du temps. Les réponses, les outils et le micro restent indépendants. Une demande encore en attente à la clôture peut manquer aux souvenirs. Le texte retenu est ensuite traité par le fournisseur d’extraction choisi dans Cornelius, qui peut être distant.
+
+## Micro et interruptions
+
+Dans **Conversation**, activez **Attendre la fin de la réponse avant de réécouter**.
+La colonne **Micro** de l’accueil passe de « En pause » à « Ouvert » à la fin de la lecture.
+Pour pouvoir interrompre de nouveau Cornelius, désactivez cette attente dans les deux applications.
 
 ## Dépannage
 
@@ -62,5 +78,5 @@ doit pouvoir joindre la machine Localive. Aucun serveur STUN extérieur n'est co
 | « Erreur Live » dès l'ouverture | Journal de Localive : jeton refusé, format audio, cerveau indisponible |
 | Le miroir ne s'entend pas, les satellites oui | WebRTC bloqué : pare-feu UDP de la machine Localive, ou navigateur sur un autre réseau |
 | Il ne cherche pas sur le web | Accueil de l'administration → Recherche web : Docker absent ou arrêté |
-| Il n'entend pas une phrase | Journal : « Speech discarded », « Echo ignored » ; réglages Écoute |
+| Il n'entend pas une phrase | Vérifiez la colonne Micro, puis la sensibilité dans Conversation → Réglages avancés |
 | La première réponse est lente | Le cerveau lit les longues consignes de Cornelius (plusieurs secondes la première fois, puis en cache) |

@@ -252,10 +252,15 @@ td { padding: 10px 8px; border-top: 1px solid var(--border); }
   #hf-card .copy { flex-wrap: wrap; }
 }
 
-/* Model downloads (page Cerveau) */
+/* Model downloads (Realtime1) */
 .model-action{display:flex;flex-direction:column;align-items:flex-end;gap:4px;min-width:160px}
 .progress{width:160px;height:6px;border-radius:3px;background:var(--muted);overflow:hidden}
 .progress span{display:block;height:100%;background:var(--primary);transition:width .4s}
-details.family{border-top:1px solid var(--border)}
-details.family summary{cursor:pointer;padding:12px 0}
-details.family summary > span{display:inline;margin-right:6px}
+.network-note { color: var(--warning); font-size: 14px; margin-top: 12px; }
+.stat .card-head { margin: 0; }
+.stat a { font-size: 14px; }
+summary { cursor: pointer; }
+#models-list { margin-top: 12px; }
+@media (max-width: 860px) {
+  .model-action { align-items: flex-start; }
+}

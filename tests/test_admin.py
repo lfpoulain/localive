@@ -36,10 +36,12 @@ async def client(config):
 
 def test_every_setting_is_explained_and_secrets_are_never_returned(config):
     groups = settings.schema(config)["groups"]
-    assert len(groups) >= 8 and all(g["intro"] and g["icon"] for g in groups)
+    assert [g["id"] for g in groups] == ["turn", "brain", "server"]
+    assert all(g["intro"] and g["icon"] for g in groups)
     entries = [s for g in groups for s in g["settings"]]
-    assert len(entries) >= 55
+    assert {s["key"] for s in entries} == settings.ADMIN_KEYS
     essential = [s for s in entries if not s["advanced"]]
+    assert len(essential) == 10
     assert all(s["help"] or s["choices"] or s["type"] == "bool" for s in essential)
     token = next(s for s in entries if s["key"] == "huggingface.token")
     assert token["secret"] and token["value"] == "" and token["is_set"] is True
@@ -62,7 +64,7 @@ def test_one_brain_and_old_comparison_sections_still_load(tmp_path):
     file = tmp_path / "localive.toml"
     file.write_text('[alt_brain]\nenabled = true\n[voice]\nmale = "Jules"\n', encoding="utf-8")
     config = load_config(file)
-    assert config.voice.male == "Jules" and list(config.brains()) == ["qwen"]
+    assert config.voice.male == "Jules" and config.llm.model == "realtime1"
 
 
 async def test_restart_pending_follows_what_is_saved(client):
@@ -194,8 +196,7 @@ async def test_missing_hugging_face_access_is_guided_not_a_traceback(client, mon
     monkeypatch.setattr(server.Synthesizer, "start", no_access)
     monkeypatch.setattr(server.Transcriber, "start", lambda self: _done())
     monkeypatch.setattr(server.Transcriber, "close", lambda self: None)
-    instance.brain.config.brain.managed = False
-    instance.alts = []  # no llama-server in this test (the dedicated arbiter included)
+    monkeypatch.setattr(instance.brain, "start", lambda http: _done())
     await instance.boot()
     status = await (await client.get("/api/status")).json()
     assert status["error_kind"] == "hf_token" and not status["ready"]
@@ -249,131 +250,79 @@ async def test_models_are_downloaded_from_the_admin_page(client, monkeypatch):
 
     monkeypatch.setattr(install, "hub_file", fake_hub_file)
     rows = (await (await client.get("/api/models")).json())["models"]
-    gemma = next(m for m in rows if m["id"] == "gemma-e4b")
-    assert not gemma["installed"] and gemma["state"] == "idle"
-    response = await client.post("/api/models/download", json={"id": "gemma-e4b"})
+    from localive.engines import server_binary
+
+    config = client.instance.config
+    binary = server_binary(config, config.brain.llama_dir)
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    assert [m["id"] for m in rows] == [
+        "realtime1-fr", "realtime1-fr-light", "realtime1-mini-thinker"]
+    light = next(m for m in rows if m["id"] == "realtime1-fr-light")
+    assert not light["installed"] and light["state"] == "idle"
+    response = await client.post("/api/models/download", json={"id": "realtime1-fr-light"})
     assert response.status == 200
     for _ in range(50):
         rows = (await (await client.get("/api/models")).json())["models"]
-        gemma = next(m for m in rows if m["id"] == "gemma-e4b")
-        if gemma["state"] == "done":
+        light = next(m for m in rows if m["id"] == "realtime1-fr-light")
+        if light["state"] == "done":
             break
         await asyncio.sleep(0.02)
-    assert gemma["installed"] and gemma["done"] == gemma["total"] == 10
+    assert light["installed"] and light["state"] == "done"
+    assert light["file"] == "llama.cpp b13331"
     choices = next(s for g in settings.schema(client.instance.config)["groups"]
                    for s in g["settings"] if s["key"] == "brain.model")["choices"]
-    assert gemma["path"] in choices  # offered in the dropdown right away
+    assert light["path"] in choices  # offered in the dropdown right away
     assert (await client.post("/api/models/download", json={"id": "nope"})).status == 400
 
 
-
-async def test_external_brain_models_are_listed(client):
-    from aiohttp import web
-
-    async def models(_request):
-        return web.json_response({"data": [{"id": "qwen3:8b"}, {"id": "gemma3:4b"}]})
-
-    async def native(_request):
-        return web.json_response({"models": [{
-            "key": "qwen", "loaded_instances": [{"id": "qwen3:8b"}],
-            "capabilities": {"reasoning": {"allowed_options": ["off", "on"]}},
-        }]})
-
-    upstream = web.Application()
-    upstream.router.add_get("/v1/models", models)
-    upstream.router.add_get("/api/v1/models", native)
-    async with TestClient(TestServer(upstream)) as fake:
-        url = str(fake.make_url("/v1"))
-        result = await (await client.post("/api/brain/models",
-                                          json={"backend": "lmstudio", "url": url})).json()
-        assert result["models"] == ["gemma3:4b", "qwen3:8b"] and "error" not in result
-        assert result["reasoning"]["qwen3:8b"] == ["off", "on"]
-    down = await (await client.post("/api/brain/models", json={
-        "backend": "ollama", "url": "http://127.0.0.1:9/v1"})).json()
-    assert down["models"] == [] and "Ollama ne répond pas" in down["error"]
-    assert (await client.post("/api/brain/models", json={"backend": "x"})).status == 400
-    # Saving the choice: any model id is accepted, the backend must be a known one.
-    settings.apply(client.instance.config, {"brain.backend": "ollama",
-                                            "brain.external_model": "qwen3:8b"})
-    with pytest.raises(ValueError):
-        settings.apply(client.instance.config, {"brain.backend": "vllm"})
-
-
-async def test_model_discovery_uses_only_the_configured_credential(client):
-    from aiohttp import web
-
-    config = client.instance.config
-    received = []
-
-    async def catalogue(request):
-        received.append(request.headers.get("Authorization"))
-        return web.json_response({"error": "denied"}, status=401)
-
-    upstream = web.Application()
-    upstream.router.add_get("/{path}/models", catalogue)
-    async with TestClient(TestServer(upstream)) as fake:
-        config.brain.backend = "openai"
-        config.brain.external_url = str(fake.make_url("/configured"))
-        config.llm.api_key = "test-only"
-        for backend, path in (("openai", "/configured"), ("openai", "/preview"),
-                              ("lmstudio", "/configured")):
-            response = await client.post("/api/brain/models", json={
-                "backend": backend, "url": str(fake.make_url(path)),
-            })
-            assert "401" in (await response.json())["error"]
-        saved_url = str(fake.make_url("/preview"))
-        saved = await client.put("/api/settings", json={"brain.backend": "openai",
-                                 "brain.external_url": saved_url, "llm.api_key": "next-key"})
-        assert saved.status == 200
-        await client.post("/api/brain/models", json={"backend": "openai", "url": saved_url})
-    assert received == ["Bearer test-only", None, None, "Bearer next-key"]
-
-
-async def test_any_hugging_face_gguf_can_be_added(client, monkeypatch):
-    import asyncio
-
-    from localive import install, models
-
-    def fake_hub_file(repo, filename, folder, progress=None):
-        folder.mkdir(parents=True, exist_ok=True)
-        (folder / filename).write_bytes(b"gguf")
-        progress(4, 4)
-        return folder / filename
-
-    monkeypatch.setattr(install, "hub_file", fake_hub_file)
-    monkeypatch.setattr(models, "repo_files", lambda repo: [{"file": "X-Q4_K_M.gguf",
-                                                              "size_gb": 2.0}])
-    import localive.server as server_module
-    monkeypatch.setattr(server_module, "repo_files", models.repo_files)
-    files = await (await client.post("/api/models/files", json={"repo": "someone/X-GGUF"})).json()
-    assert files["files"][0]["file"] == "X-Q4_K_M.gguf"
+async def test_admin_only_offers_local_realtime_profiles(client):
+    for path in ("/api/models/files", "/api/brain/models"):
+        assert (await client.post(path, json={})).status == 404
     response = await client.post("/api/models/download",
                                  json={"repo": "someone/X-GGUF", "file": "X-Q4_K_M.gguf"})
-    assert response.status == 200
-    for _ in range(50):
-        rows = (await (await client.get("/api/models")).json())["models"]
-        added = next(m for m in rows if m["id"] == "custom:someone/X-GGUF/X-Q4_K_M.gguf")
-        if added["state"] == "done":
-            break
-        await asyncio.sleep(0.02)
-    assert added["installed"] and added["path"] == "models/X/X-Q4_K_M.gguf"
-    for repo, file in (("../etc", "a.gguf"), ("a/b", "../a.gguf"), ("a/b", "x.bin"),
-                       ("a/b", "mmproj-F16.gguf"), ("a/b", "X-00001-of-00002.gguf")):  # fmt: skip
-        bad = await client.post("/api/models/download", json={"repo": repo, "file": file})
-        assert bad.status == 400
+    assert response.status == 400
+    for key, value in (("brain.backend", "ollama"), ("decision.enabled", True),
+                       ("routing.enabled", True), ("brain.audio_input", "off")):
+        assert (await client.put("/api/settings", json={key: value})).status == 400
+        assert (await client.post("/api/settings/reset", json={"keys": [key]})).status == 400
 
 
-def test_catalogue_keeps_the_folders_already_installed():
-    from localive.catalog import BY_ID, CATALOG, FAMILIES
+async def test_admin_can_pause_an_active_session_and_reports_effective_microphone(client):
+    from tests.test_live import Client
 
-    assert BY_ID["qwen3.5-4b"].path == "models/Qwen3.5-4B/Qwen3.5-4B-Q4_K_M.gguf"
-    assert BY_ID["gemma-e4b"].folder == "models/gemma-4-E4B-it"
-    assert {m.family for m in CATALOG} == set(FAMILIES)
-    assert {"Qwen", "Gemma", "Mistral", "OpenAI", "Liquid (LFM)"} <= set(FAMILIES)
+    c = Client()
+    session = c.session
+    session.config = client.instance.config
+    client.instance.sessions.add(session)
+    try:
+        await session.start({"welcome_message": "Bonjour."})
+        assert session.microphone == "open"
+        assert (await client.put("/api/settings", json={"turn.wait_for_reply": True})).status == 200
+        status = await (await client.get("/api/status")).json()
+        assert status["wait_for_reply"] and status["sessions"][0]["microphone"] == "held"
+        assert status["sessions"][0]["wait_for_reply"]
+        assert status["sessions"][0]["transcription"] == "off"
+        await c.wait_turn()
+        assert session.microphone == "open"
+    finally:
+        client.instance.sessions.discard(session)
+        await session.close("test")
 
 
-def test_engine_specific_settings_are_marked(config):
-    entries = {s["key"]: s for g in settings.schema(config)["groups"] for s in g["settings"]}
-    assert entries["brain.model"]["only"] == "brain.backend=localive"
-    assert entries["brain.external_model"]["only"] == "brain.backend!=localive"
-    assert entries["llm.temperature"]["only"] == ""  # shared by every engine
+async def test_health_and_new_sessions_notice_a_dead_local_engine(client):
+    from unittest.mock import Mock
+
+    app = client.instance
+    app.ready.set()
+    app.brain.process = Mock(returncode=17)
+    app.brain.process.poll.return_value = 17
+    health = await (await client.get("/health")).json()
+    assert not health["ready"] and "17" in health["error"]
+    assert await app._wait_ready() == health["error"]
+
+
+async def test_restart_does_not_interrupt_a_model_download(client, monkeypatch):
+    monkeypatch.setattr(client.instance.downloads, "busy", lambda: True)
+    assert (await client.post("/api/restart")).status == 409
+    assert not client.instance.restart_requested

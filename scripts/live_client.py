@@ -113,6 +113,7 @@ async def main(argv=None) -> None:
     parser.add_argument("--pause", type=float, default=1.0, help="silence after each question")
     parser.add_argument("--frame-ms", type=int, choices=(20, 40, 80), default=40)
     parser.add_argument("--report", type=Path, help="write actual server phase timings as JSON")
+    parser.add_argument("--transcription", action="store_true", help="request Parakeet in parallel")
     args = parser.parse_args(argv)
     frame = args.frame_ms * 16
 
@@ -131,6 +132,8 @@ async def main(argv=None) -> None:
         session = dict(SESSION) if cornelius else {}
         if want_metrics:
             session["localive"] = {"metrics": True}
+        if args.transcription:
+            session.setdefault("localive", {})["transcription"] = True
         await ws.send_json({"type": "session.start", "session": session})
         started = asyncio.Event()
         closing = False
@@ -178,7 +181,6 @@ async def main(argv=None) -> None:
                     elif cornelius and inner["type"] == "response.completed":
                         await ws.send_json({"type": "response.create"})
                 elif kind == "session.input_transcript.delta":
-                    marks["heard"] = now
                     print(f"[{now - t0:6.2f}s] user: {event['delta']}  "
                           f"({event['start_ms']}-{event['end_ms']} ms)")  # fmt: skip
                 elif kind == "session.output_transcript.delta":
@@ -237,13 +239,8 @@ async def main(argv=None) -> None:
             delay = (round((marks["first_audio"] - marks["last_input"]) * 1000)
                      if {"first_audio", "last_input"} <= marks.keys() else None)
             client_audio.append({"file": path, "first_sound_ms": delay})
-            if "first_audio" in marks and "heard" in marks:
-                heard = marks["heard"] - speech_end
-                answer = marks["first_audio"] - marks["heard"]
-                print(
-                    f"  -> transcript {heard:+.2f} s relative to WAV end "
-                    f"(may include silence), first received audio {answer:.2f} s later"
-                )
+            if delay is not None:
+                print(f"  -> first received audio {delay} ms after last audible input")
 
         task = asyncio.create_task(reader())
         task.add_done_callback(lambda _: started.set())  # wake the sender on handshake failure

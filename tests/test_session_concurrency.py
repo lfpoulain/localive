@@ -6,7 +6,7 @@ from contextlib import contextmanager
 import numpy as np
 
 from localive.config import Config
-from localive.live import RATE
+from localive.playback import RATE
 from localive.tts import Synthesizer
 from tests.test_live import SESSION, Client
 from tests.test_tts import FakeAudio, wait_for

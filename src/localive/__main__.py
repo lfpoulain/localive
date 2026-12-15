@@ -44,11 +44,6 @@ def main() -> None:
     parser.add_argument("--host", help="adresse d'écoute")
     parser.add_argument("--port", type=int, help="port HTTP")
     parser.add_argument("--open", action="store_true", help="ouvrir le navigateur une fois prêt")
-    parser.add_argument(
-        "--external-brain",
-        action="store_true",
-        help="ne pas lancer llama-server : utiliser llm.url tel quel",
-    )
     parser.add_argument("-v", "--verbose", action="store_true")
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args()
@@ -62,8 +57,6 @@ def main() -> None:
             config.server.host = args.host
         if args.port:
             config.server.port = args.port
-        if args.external_brain:
-            config.brain.managed = False
         restart = run(config.finalize(), open_browser=args.open)
     except (FileNotFoundError, ValueError, OSError) as exc:
         # Configuration or installation problem: one clear line, the detail in the log file.

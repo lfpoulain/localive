@@ -30,7 +30,7 @@ def test_chunked_equals_whole():
 
 
 def test_silence_trimmer_shortens_edges_keeps_pauses():
-    from localive.live import SilenceTrimmer
+    from localive.playback import SilenceTrimmer
 
     rate = 16000
     voice = tone(rate, 0.5, 300)

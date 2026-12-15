@@ -20,6 +20,8 @@ from localive.server import (
     {"type": "session.update", "session": {"delegation": {"responses": 1}}},
     {"type": "session.update", "session": {"tools": "clock"}},
     {"type": "session.update", "session": {"localive": {"end_on_goodbye": "false"}}},
+    {"type": "session.update", "session": {"localive": {"wait_for_reply": "false"}}},
+    {"type": "session.update", "session": {"localive": {"transcription": "false"}}},
     {"type": "session.start", "session": {"localive": {"goodbye_mode": "auto"}}},
     {"type": "session.update", "session": {"localive": {"goodbye_mode": []}}},
     {"type": "response.item.create", "item": "bad"},
@@ -114,20 +116,18 @@ async def test_health_identifies_live_wire_format(monkeypatch):
 
 
 @pytest.mark.parametrize(("mode", "farewell"), [
-    ("phrases", "Au revoir."), ("d3", "Je file, on se reparle demain."),
+    ("phrases", "Au revoir."), ("d3", "Au revoir."),
 ])
-async def test_websocket_goodbye_closes_an_idle_socket_after_the_transcript(mode, farewell):
+async def test_websocket_goodbye_uses_a_native_call_without_asr(mode, farewell):
     import json
-    from unittest.mock import AsyncMock
 
     import numpy as np
 
+    from localive.llm import ToolCall
     from tests.test_live import Client
     from tests.test_vad import FIXTURES, load_16k
 
-    peer = Client(heard=farewell)
-    router = peer.session.s.router = AsyncMock()
-    router.should_hang_up.return_value = True
+    peer = Client([[ToolCall("x", "localive__end", "{}")]], heard=farewell)
     instance = App(peer.session.config)
     instance.services = peer.session.s
     instance.ready.set()
@@ -137,17 +137,15 @@ async def test_websocket_goodbye_closes_an_idle_socket_after_the_transcript(mode
     pcm = (speech * 32767).astype("<i2").tobytes()
     async with TestClient(TestServer(app)) as client, client.ws_connect("/live") as ws:
         await ws.send_json({"type": "session.start", "session": {
-            "localive": {"end_on_goodbye": True, "goodbye_mode": mode}}})
+            "localive": {"end_on_goodbye": True, "goodbye_mode": mode, "transcription": False}}})
         for offset in range(0, len(pcm), 2560):
             audio = base64.b64encode(pcm[offset:offset + 2560]).decode()
             await ws.send_json({"type": "session.input_audio.append", "audio": audio})
         async with asyncio.timeout(5):
             events = [json.loads(message.data) async for message in ws]
         assert events[-1]["type"] == "session.closed" and events[-1]["reason"] == "user_goodbye"
-        assert [e["delta"] for e in events if e["type"] == "session.input_transcript.delta"] == [
-            farewell]
-        assert ws.closed and not peer.chat.calls
-        assert router.should_hang_up.await_count == int(mode == "d3")
+        assert not any(e["type"] == "session.input_transcript.delta" for e in events)
+        assert ws.closed and len(peer.chat.calls) == 1
 
 
 @pytest.mark.parametrize("base", ["/live", "/v1/live/sessions"])

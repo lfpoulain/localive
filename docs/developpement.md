@@ -17,27 +17,16 @@ sauf Silero (fourni) et le transport WebRTC, testé de bout en bout avec aiortc 
 navigateur. `docs/reglages.md` est généré à partir du code :
 `python -m localive.settings > docs/reglages.md` (un test vérifie qu'il est à jour).
 
-Pour tester les intentions de raccrochage avec les poids réels, chargez d3-mini
-dans Localive puis indiquez le port du décideur (8085 par défaut).
-
-```powershell
-$env:LOCALIVE_TEST_D3_PORT = "8085"
-.venv\Scripts\python.exe -m pytest -q -k test_native_d3_distinguishes
-```
+Pour vérifier la chaîne vocale, lancez le serveur, puis utilisez le [client WAV](protocole.md#essayer-avec-un-fichier-wav). Les tests bloquent séparément Smart Turn et Parakeet. Le premier empêche l’exécution prématurée d’un outil. Le second laisse l’appel, la lecture et la réouverture du micro se terminer.
 
 ## Bancs de mesure
 
 | Banc | Mesure |
 |---|---|
-| `bench/prompts/run.py` | La vraie configuration de Cornelius dans la vraie chaîne de réponse : outils, mémoire, corrections, interruptions, accueil, recherche web (Localive ou ses llama-server lancés) |
-| `bench/prompts/route_tools.py` | Sélection des outils sur 34 demandes françaises avec un modèle SystemOne. Mesure la latence, les outils oubliés, les sélections exactes et le volume de schémas transmis. |
-| `bench/prompts/tool_prefill.py` | Temps de Qwen avant le premier événement, avec catalogue complet ou sélection fixée, à froid puis à chaud. |
-| `bench/prompts/live_tool_latency.py` | Temps entre la transcription d’une question d’heure ou de date et l’appel d’horloge complet. Accepte un routeur GGUF ou le catalogue complet. |
-| `bench/decision/compare_models.py` | Décideur : 93 situations et 24 plans, latence |
-| `bench/decision/run.py`, `calibrate.py`, `live_scenarios.py` | Variantes de consignes, calibration, scénarios audio avec écho |
+| `scripts/live_client.py --profile cornelius` | Requête audio complète en WebSocket, outils simulés et mesures du premier son |
+| `bench/prompts/run.py` | Questions textuelles et consignes de Cornelius sur le serveur Realtime1 actif, avec des résultats d’outils et une voix simulés |
 | `bench/turn/` | Smart Turn contre la règle du silence, sur des extraits complets et coupés |
 | `bench/echo/run.py` | Annulation d'écho (AEC3) sur écho simulé |
-| `bench/compare_chat.py`, `compare_live.py`, `tune_qwen.py` | Comparaison de cerveaux, conversation complète, réglages llama.cpp |
 
 `bench/prompts/cornelius_session.json` est produit par le code de Cornelius
 (`liveConfiguration` de `server/live/configuration.ts`) : le régénérer quand ses consignes
@@ -49,8 +38,13 @@ changent.
 src/localive/
   server.py     HTTP, WebSocket Live, WebRTC, administration (API)
   webrtc.py     transport WebRTC compatible OpenAI (aiortc)
-  live.py       une session : écoute, fin de tour, interruptions, réponses, outils, voix
-  decision.py   décideur d'interruption et plans
+  live.py       cycle de session, protocole Live et orchestration des tours
+  microphone.py écoute, fin de parole et envoi de l’audio à Realtime1
+  transcription.py file indépendante de transcription pour Cornelius
+  playback.py   synthèse par phrase, lecture cadencée et sous-titres
+  live_tools.py schémas, délégations, appels et résultats des outils
+  replies.py    contexte, anticipation et génération avec Realtime1
+  llm.py        flux de texte et d’appels structurés du serveur local
   searxng.py    SearXNG dans Docker, géré par Localive
   settings.py   réglages expliqués de l'administration, localive.toml
   install.py    installeur commun Windows / Linux

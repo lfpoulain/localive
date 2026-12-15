@@ -1,35 +1,26 @@
 # Journal des modifications
 
-## Non publié
+## 1.0.0 — 15 décembre 2026
 
-- **Écoute directe de la voix** (page Cerveau, `brain.audio_input`) : quand un encodeur audio
-  (fichier `mmproj-*.gguf`) accompagne le modèle choisi, le cerveau entend la phrase au lieu de
-  lire sa transcription ; Parakeet transcrit toujours pour Cornelius, le tri des outils et les
-  interruptions. Pensé pour **Realtime1-Mini-Thinker** de Fish Audio, ajouté au catalogue avec
-  son encodeur : les versions françaises allégées des Frères Poulain
-  (lfpoulain/Realtime1-Mini-Thinker-FR-GGUF, E192 conseillée et Light E128), et la version
-  de référence de ggml-org. Il demande
-  llama.cpp b13331 (même variante que le cerveau), téléchargé avec le modèle ; sans lui, le
-  cerveau démarre et lit la transcription. La page d’accueil indique « Écoute directe de la voix ».
-- **Réponse anticipée** (cerveau qui entend la voix) : la requête part dès la vérification de fin
-  de phrase, en même temps que Parakeet et Smart Turn, sur le même audio. Elle n’est gardée que
-  si la requête normale lui est strictement identique ; sinon (phrase qui continue, remerciement,
-  nom d’appareil à préciser, tri des outils actif) elle est annulée. Environ 0,2 s de gagnées
-  quand Smart Turn conclut dès la première pause.
-- **Page Cerveau d’un cerveau qui entend** : quand le modèle choisi entend la voix, la page passe
-  en « Écoute directe · intégration Localive » et ne garde que ce qui le concerne (modèle,
-  créativité, longueur, mémoire, délai des outils ; contexte et moteur en avancé). Le choix du
-  moteur, la réflexion et le tri des outils disparaissent ; la liste marque « entend la voix ».
-  Le tri des outils n’est plus démarré : le cerveau reçoit tous les outils.
-- Un encodeur audio n’est attribué qu’au modèle dont il porte le nom (ou à tout son dossier s’il a
-  un nom générique) : celui de d1-Omni-2B ne fait plus « entendre » les autres modèles du dossier.
-- Les têtes MTP et les matrices d’importance ne sont plus proposées comme modèles.
-- **Attendre la réponse avant de réécouter** (`turn.wait_for_reply`, ou
-  `localive.wait_for_reply` par session) : le micro est ignoré de la fin de la demande
-  au premier son de la réponse. Une phrase d’attente ne le rouvre pas. Un tour sans
-  audio ou en erreur le rouvre. [Protocole](docs/protocole.md#attendre-la-réponse-avant-de-réécouter)
-- `voice.state` porte `interjection` avec l’état `speaking` : `true` pour une phrase
-  d’attente, `false` pour la réponse.
+Localive 1.0 reçoit la voix du miroir et des satellites de Cornelius. **Realtime1-Mini-Thinker** comprend directement l’audio et choisit les outils. **Phonon** lit les réponses en français.
+
+### Conversation et voix
+
+- L’installation propose **LFP E192** par défaut, **LFP Light E128** pour les cartes disposant de moins de mémoire vidéo et **Fish Audio Q4_K_M** pour la version originale. Les trois variantes partagent l’encodeur audio et utilisent llama.cpp b13331. La réflexion étendue est facultative.
+- **Attendre la fin de la réponse** ignore le micro pendant la réflexion, les outils, les annonces et toute la lecture. Le mode est actif à la première installation. [Fonctionnement du micro](docs/protocole.md#attendre-la-réponse-avant-de-réécouter)
+- **Parakeet** transcrit en parallèle lorsque Cornelius active la [mémoire du profil](docs/cornelius.md#mémoire-de-cornelius). Le premier chargement et les erreurs de transcription laissent la réponse et les appels d’outils se poursuivre.
+- **Phonon 0.9.0** conserve les voix Ninon et Lucien. Le moteur corrige notamment les répétitions possibles après une parenthèse fermante, un point-virgule ou deux-points en fin de texte.
+
+### Serveur et clients Live
+
+- Les réglages sont regroupés dans **Conversation**, **Realtime1** et **Serveur**. L’accueil indique l’état du micro, la transcription et le délai du premier son par session. `/health` signale un arrêt du moteur.
+- WebSocket et WebRTC partagent la gestion des tours de parole. Le micro, la transcription, les outils, la génération et la lecture ont chacun leur module. Une réponse anticipée annulée ne déclenche aucune action chez le client.
+- Les clients peuvent activer la transcription par session avec `session.localive.transcription`. L’événement `voice.user_turn` signale une demande validée même sans transcription. Le raccrochage vocal utilise un appel d’outil de Realtime1. [Protocole Live](docs/protocole.md)
+
+### Migration depuis la version 0.x
+
+- Localive prend désormais en charge uniquement les trois variantes locales de Realtime1. Les anciens moteurs, le sélecteur d’outils et l’arbitre d’interruption ont été retirés. Le modèle de délégation s’appelle `realtime1`. Les routes d’administration `/api/brain/models` et `/api/models/files` ont été supprimées.
+- Sauvegardez `localive.toml`, mettez à jour les sources et relancez l’installeur avec accès à Hugging Face pour préparer les voix. Le premier enregistrement des réglages retire les options obsolètes. Les anciens poids restent sur disque. [Guide de migration](docs/installation.md#passer-à-localive-10)
 
 ## 0.3.1 — 25 novembre 2026
 

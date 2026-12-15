@@ -1,7 +1,6 @@
 """Settings: built-in defaults, optionally overridden by a ``localive.toml`` file.
 
-The pipeline is fixed: Parakeet Ultra (ears) -> Qwen through llama-server (brain) -> Phonon
-(voice). Every value here is a tuning of that pipeline.
+Realtime1 hears the request, Parakeet supplies transcripts and Phonon speaks the reply.
 """
 
 from __future__ import annotations
@@ -11,6 +10,9 @@ import tomllib
 from dataclasses import dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any
+
+from .catalog import AUDIO_LLAMA_TAG as AUDIO_LLAMA_TAG
+from .catalog import BY_PATH, REALTIME1, Model
 
 log = logging.getLogger(__name__)
 
@@ -41,6 +43,7 @@ class VoiceConfig:
 
 @dataclass
 class AsrConfig:
+    enabled: bool = False  # session.localive.transcription takes precedence
     model: str = "moondream/parakeet-ultra"
     device: str = "auto"  # auto | cuda | cpu
     device_vocabulary: bool = False
@@ -62,14 +65,11 @@ class VadConfig:
 class EchoConfig:
     """Server-side echo cancellation (WebRTC AEC3) using the voice Localive sends as reference.
 
-    Off by default: on simulated echo it removes 21-33 dB and stops false voice detections,
-    but in full sessions it made double-talk decisions slightly worse than lowering the voice
-    plus the text echo filter (bench/echo, bench/decision/live_scenarios.py --echo). Try it
-    in your room: Réglages -> Écho."""
+    Off by default. Enable when the client does not already handle room echo."""
 
     enabled: bool = False
     # False: the cleaned signal only drives detection (Silero, Smart Turn, barge-in) and
-    # Parakeet hears the untouched mic. True: Parakeet hears the cleaned signal too (measured
+    # Realtime1 hears the untouched mic. True: it hears the cleaned signal too (measured
     # worse: AEC3 damages the user's voice when both speak at once).
     clean_transcription: bool = False
     noise_suppression: bool = False  # may hurt transcription: measure before enabling
@@ -78,17 +78,14 @@ class EchoConfig:
     delay_hint_ms: int = 100  # initial guess; AEC3 estimates the real delay by itself
 
 
-GOODBYE_MODES = ("phrases", "d3")
-
-
 @dataclass
 class TurnConfig:
     """Semantic end of turn (Pipecat Smart Turn v3.2) on top of the silence detector."""
 
     enabled: bool = True
     end_on_goodbye: bool = False
-    goodbye_mode: str = "phrases"
-    wait_for_reply: bool = False  # ignore the microphone from the request to the reply's voice
+    assistant_name: str = "Cornelius"  # optional name in a farewell
+    wait_for_reply: bool = False  # half duplex through the end of playback
     model: str = "models/turn/smart-turn-v3.2-gpu.onnx"  # fp32 file; runs on the CPU (~55 ms)
     threads: int = 2  # FP32: ~32 ms on Ryzen AI 9 HX 370, without quantization quality loss
     check_ms: int = 200  # first pause long enough to ask "has the user finished?"
@@ -96,68 +93,18 @@ class TurnConfig:
     max_silence_ms: int = 3000  # unfinished ("mets un minuteur de…"): wait this long (Pipecat: 3s)
     over_silence_ms: int = 700  # speaking over the assistant: end of sentence after this pause
 
-    @property
-    def uses_d3_goodbye(self) -> bool:
-        return self.end_on_goodbye and self.goodbye_mode == "d3"
 
-
-DEFAULT_BRAIN = "models/Qwen3-4B-Instruct-2507/Qwen3-4B-Instruct-2507-Q4_K_M.gguf"
-DEFAULT_ROUTER = "models/decision/vllm-d3-mini-Q8_0.gguf"
-LLAMA_TAG = "b11960"
-VULKAN_RUNTIME = f".runtime/llama/{LLAMA_TAG}-vulkan"
-# A brain that hears audio itself (Fish Audio Realtime1-Mini-Thinker) needs a newer llama.cpp:
-# its audio encoder arrived in b13298. The same variant (vulkan, cpu…) is used at this tag.
-AUDIO_LLAMA_TAG = "b13331"
-AUDIO_INPUT = ("auto", "off")
-
-
-@dataclass
-class RoutingConfig:
-    enabled: bool = True
-    model: str = DEFAULT_ROUTER
-    llama_dir: str = VULKAN_RUNTIME  # an empty override inherits brain.llama_dir
-    gpu_layers: int = 99  # offload the full router even when the main brain runs on CPU
-    port: int = 8085
-    timeout_ms: int = 0  # automatic deadline based on observed local router latency
-
-
-@dataclass
-class DecisionConfig:
-    """Barge-in arbiter: Qwen classifies speech heard while it thinks or talks."""
-
-    enabled: bool = True
-    timeout_ms: int = 600  # past this, fall back to the simple rules
-    # Own llama-server (small context): on the brain's server the arbiter
-    # waits whenever a reply prompt is being read (0.3-5 s measured). Default Qwen: ~3 GB VRAM.
-    dedicated: bool = True
-    # The measured arbiter, whatever brain is chosen (a 9B brain must not load a 9B arbiter
-    # too). Empty: the brain's model. Missing default file: falls back to the brain's model.
-    model: str = DEFAULT_BRAIN
-    llama_dir: str = ""  # empty: inherit brain.llama_dir; allows an independent GPU backend
-    port: int = 8084
-    context: int = 8192
-    assistant_name: str = "Cornelius"  # "Julie, …" is for someone else, "Cornelius, …" is not
-
+DEFAULT_BRAIN = REALTIME1.path
+AUDIO_RUNTIME = f".runtime/llama/{AUDIO_LLAMA_TAG}-vulkan"
 
 @dataclass
 class LlmConfig:
-    url: str = "http://127.0.0.1:8081/v1"  # any chat-completions server; managed Qwen by default
-    model: str = "qwen"  # id served on /v1/models; Cornelius sends it as delegation.responses.model
-    api_key: str = ""
-    temperature: float = 0.2
-    max_tokens: int = 400
-    lmstudio_reasoning: str = "auto"
+    model = "realtime1"  # fixed Live delegation id, not a configurable field
+    enable_thinking: bool = False
+    temperature: float = 0.6
+    max_tokens: int = 600
     history_turns: int = 12
     tool_timeout_s: float = 60.0
-    # Set by finalize() for an Ollama / LM Studio brain: the model id that server expects
-    # (Cornelius still sees ``model``).
-    upstream_model: str = ""
-    # Set by finalize() for Ollama: ask the server not to think first. A thinking
-    # model (Qwen3.5, bonsai...) otherwise spends max_tokens on its reasoning and says nothing.
-    no_thinking: bool = False
-    # Set by finalize() for Ollama: its own API, with this context (its OpenAI endpoint keeps
-    # the server's default, 4096, and silently drops the start of Cornelius' instructions).
-    ollama_context: int = 0
 
 
 @dataclass
@@ -182,59 +129,21 @@ class HuggingFaceConfig:
     offline: bool = False  # never contact the Hub: everything must already be in the cache
 
 
-# Where the brain runs: Localive's own llama.cpp, or a model server already on this machine
-# (or the network). Default addresses of their OpenAI-compatible endpoints:
-BRAIN_SERVERS = {
-    "ollama": "http://127.0.0.1:11434/v1",
-    "lmstudio": "http://127.0.0.1:1234/v1",
-    "openai": "",  # any other chat-completions server: its address must be given
-}
-
-REASONING_BUDGETS = {"off": 0, "low": 32, "medium": 96, "high": 256}
-LMSTUDIO_REASONING = ("auto", "off", "on", "low", "medium", "high")
-
-
 @dataclass
 class BrainConfig:
-    backend: str = "localive"  # localive | ollama | lmstudio | openai
-    external_url: str = ""  # empty: the backend's usual local address
-    external_model: str = ""  # model id on that server (its /v1/models list)
-    ollama_context: int = 16384  # Ollama only: context asked for (0: the server's default)
-    managed: bool = True  # start/stop llama-server automatically
-    llama_dir: str = VULKAN_RUNTIME
+    llama_dir: str = AUDIO_RUNTIME
     model: str = DEFAULT_BRAIN
-    reasoning_level: str = "off"
-    # auto: when an audio encoder (mmproj-*.gguf) sits next to the model, the brain hears the
-    # user's voice instead of its transcript (Parakeet still transcribes for Cornelius).
-    audio_input: str = "auto"
     port: int = 8081
     context: int = 24576  # Cornelius sends long instructions and ~20 tool schemas
     gpu_layers: int = 99
     startup_timeout: float = 180.0
-    extra_args: str = ""  # additional llama-server options for the main brain only
 
     @property
-    def reasoning_budget(self) -> int:
-        if self.backend != "localive" or not self.managed or self.model == DEFAULT_BRAIN:
-            return 0
-        return REASONING_BUDGETS[self.reasoning_level]
-
-
-@dataclass
-class AltBrainConfig:
-    """An extra llama-server next to the brain: the dedicated arbiter, and the benches."""
-
-    enabled: bool = False
-    name: str = "qwen3.5"
-    model: str = "models/Qwen3.5-4B/Qwen3.5-4B-Q4_K_M.gguf"
-    llama_dir: str = ""  # empty: inherit brain.llama_dir; override for a different GPU backend
-    port: int = 8082
-    context: int = 24576
-    gpu_layers: int = 99
-    # Gemma uses sliding-window attention: give it "--swa-full" (without a full-size SWA cache
-    # llama.cpp sometimes re-evaluates the prompt slowly: 4-6 s stalls measured). MoE models
-    # that do not fit in VRAM: "--n-cpu-moe N" keeps the experts of N layers in RAM.
-    extra_args: str = ""
+    def realtime_profile(self) -> Model:
+        try:
+            return BY_PATH[self.model]
+        except KeyError as exc:
+            raise ValueError(f"Profil Realtime1 inconnu : {self.model}") from exc
 
 
 @dataclass
@@ -248,8 +157,6 @@ class Config:
     vad: VadConfig = field(default_factory=VadConfig)
     echo: EchoConfig = field(default_factory=EchoConfig)
     turn: TurnConfig = field(default_factory=TurnConfig)
-    decision: DecisionConfig = field(default_factory=DecisionConfig)
-    routing: RoutingConfig = field(default_factory=RoutingConfig)
     llm: LlmConfig = field(default_factory=LlmConfig)
     brain: BrainConfig = field(default_factory=BrainConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
@@ -260,16 +167,6 @@ class Config:
         candidate = Path(value).expanduser()
         return candidate if candidate.is_absolute() else self.root / candidate
 
-    def brains(self) -> dict[str, str]:
-        """Brain name -> chat-completions URL. One brain: its model is chosen in the admin."""
-        return {self.llm.model: self.llm.url}
-
-    def context_for(self, name: str) -> int:
-        """Context window (tokens) of the server answering ``name``."""
-        if self.brain.backend == "ollama" and self.brain.ollama_context:
-            return self.brain.ollama_context
-        return self.brain.context
-
     def gender(self, requested: str | None) -> str:
         """OpenAI voice name (or female/male) -> the local voice gender."""
         if requested in {"female", "male"}:
@@ -278,82 +175,19 @@ class Config:
             return self.voice.default
         return "male" if requested.lower() in self.voice.male_names else "female"
 
-    @property
-    def decision_model_installed(self) -> bool:
-        return self.path(self.routing.model).is_file()
-
-    @property
-    def routing_installed(self) -> bool:
-        return self.routing.enabled and self.decision_model_installed
-
-    @property
-    def local_arbiter(self) -> bool:
-        """Whether the decision model runs on its own llama-server started by Localive
-        (also with an Ollama / LM Studio brain: they offer no grammar nor logprobs)."""
-        return (self.decision.enabled and self.decision.dedicated
-                and (self.brain.managed or self.brain.backend != "localive"))  # fmt: skip
-
-    def brain_identity(self) -> str:
-        """What determines the brain's prompt format (a saved prompt is only valid for it)."""
-        if self.brain.backend == "localive":
-            return self.brain.model
-        return f"{self.brain.backend}:{self.llm.url}:{self.llm.upstream_model}"
-
     def finalize(self) -> Config:
-        if not -1 <= self.routing.gpu_layers <= 999:
-            raise ValueError("routing.gpu_layers doit être compris entre -1 et 999.")
-        if not 1 <= self.routing.port <= 65535 or not 0 <= self.routing.timeout_ms <= 10000:
-            raise ValueError("Le port et le délai du décideur d’outils doivent être valides.")
         if self.voice.default not in {"female", "male"}:
             raise ValueError("voice.default must be 'female' or 'male'")
         if self.asr.device not in {"auto", "cuda", "cpu"}:
             raise ValueError("asr.device must be auto, cuda or cpu")
         if self.turn.threads < 1:
             raise ValueError("turn.threads must be positive")
-        if self.turn.goodbye_mode not in GOODBYE_MODES:
-            raise ValueError("turn.goodbye_mode doit valoir phrases ou d3.")
         if self.search.engine not in {"searxng", "off"}:
             raise ValueError("search.engine must be 'searxng' or 'off'")
-        if self.brain.backend not in {"localive", *BRAIN_SERVERS}:
-            raise ValueError("brain.backend must be localive, ollama, lmstudio or openai")
-        if self.brain.audio_input not in AUDIO_INPUT:
-            raise ValueError("brain.audio_input doit valoir auto ou off.")
-        if self.brain.reasoning_level not in REASONING_BUDGETS:
-            raise ValueError("brain.reasoning_level doit valoir off, low, medium ou high.")
-        if self.llm.lmstudio_reasoning not in LMSTUDIO_REASONING:
-            raise ValueError("llm.lmstudio_reasoning doit valoir " + ", ".join(LMSTUDIO_REASONING))
-        if self.brain.backend != "localive":
-            self.brain.managed = False
-            url = self.brain.external_url or BRAIN_SERVERS[self.brain.backend]
-            self.llm.url = url.rstrip("/")
-            if not self.llm.url:
-                raise ValueError("Cerveau : donnez l'adresse du serveur externe (page Cerveau)")
-            self.llm.upstream_model = self.brain.external_model
-            self.llm.no_thinking = self.brain.backend == "ollama"
-            if self.brain.backend == "ollama":
-                self.llm.ollama_context = self.brain.ollama_context
-            if not self.brain.external_model:
-                log.warning("Cerveau externe (%s) sans modèle choisi : le serveur utilisera son "
-                            "modèle par défaut (page Cerveau).", self.brain.backend)  # fmt: skip
-        if self.brain.managed and not self.path(self.brain.model).is_file():
-            if self.brain.model != DEFAULT_BRAIN and self.path(DEFAULT_BRAIN).is_file():
-                # A model chosen on another machine, or deleted: start with the installed one,
-                # so the admin page is reachable to pick another.
-                log.warning("Modèle de raisonnement introuvable (%s) : Localive utilise %s. "
-                            "Choisissez-en un autre dans l'administration (page Cerveau).",
-                            self.brain.model, DEFAULT_BRAIN)  # fmt: skip
-                self.brain.model = DEFAULT_BRAIN
-            else:
-                raise FileNotFoundError(
-                    f"Modèle de raisonnement introuvable : {self.path(self.brain.model)} "
-                    "(lancez scripts/setup.ps1)")
-        if (self.local_arbiter
-                and self.decision.model and not self.path(self.decision.model).is_file()):
-            if self.decision.model != DEFAULT_BRAIN:  # chosen explicitly: say it is missing
-                raise FileNotFoundError(
-                    f"Arbiter model not found: {self.path(self.decision.model)}")
-            log.info("Décideur : %s absent, il prend le modèle du cerveau", DEFAULT_BRAIN)
-            self.decision.model = ""
+        if not 1 <= self.brain.port <= 65535 or self.brain.port == self.server.port:
+            raise ValueError("Le moteur Realtime1 doit avoir un port valide distinct du serveur.")
+        if self.brain.model not in BY_PATH:
+            raise ValueError(f"Profil Realtime1 inconnu : {self.brain.model}")
         return self
 
 
@@ -381,7 +215,40 @@ def merge(target: Any, values: dict[str, Any], prefix: str = "") -> None:
 
 
 # Ignore retired model sections in configurations saved by older versions.
-LEGACY_SECTIONS = ("alt_brain", "alt_brain_2", "expert")
+LEGACY_SECTIONS = ("alt_brain", "alt_brain_2", "expert", "routing", "decision")
+RETIRED_KEYS = {
+    "brain": ("backend", "external_url", "external_model", "ollama_context", "managed",
+              "audio_input", "reasoning_level", "extra_args"),
+    "llm": ("model", "url", "api_key", "lmstudio_reasoning", "upstream_model",
+            "no_thinking", "ollama_context"),
+    "turn": ("goodbye_mode",),
+}
+
+
+def _migrate(values: dict) -> None:
+    """Upgrade in memory. An explicit settings save persists the new format."""
+    decision = values.get("decision")
+    if isinstance(decision, dict) and isinstance(decision.get("assistant_name"), str):
+        turn = values.setdefault("turn", {})
+        if isinstance(turn, dict):
+            turn.setdefault("assistant_name", decision["assistant_name"])
+    for section in LEGACY_SECTIONS:
+        if values.pop(section, None) is not None:
+            log.info("[%s] ignoré, réglage retiré de Localive", section)
+    for section, keys in RETIRED_KEYS.items():
+        table = values.get(section)
+        if isinstance(table, dict):
+            for key in keys:
+                table.pop(key, None)
+    brain = values.get("brain")
+    if isinstance(brain, dict):
+        model = brain.get("model", DEFAULT_BRAIN)
+        if isinstance(model, str) and model not in BY_PATH:
+            log.warning("Ancien modèle non pris en charge. Sélection de Realtime1 LFP E192.")
+            brain["model"] = DEFAULT_BRAIN
+        folder = brain.get("llama_dir")
+        if isinstance(folder, str) and folder.startswith(".runtime/llama/b11960-"):
+            brain["llama_dir"] = folder.replace("b11960", AUDIO_LLAMA_TAG, 1)
 
 
 def load_config(path: str | Path | None = None) -> Config:
@@ -391,9 +258,7 @@ def load_config(path: str | Path | None = None) -> Config:
     if file.is_file():
         # utf-8-sig: Notepad and Windows PowerShell 5 save UTF-8 with a BOM, which TOML rejects.
         config.file_values = tomllib.loads(file.read_text(encoding="utf-8-sig"))
-        for legacy in LEGACY_SECTIONS:  # removed settings: ignored, dropped at the next save
-            if config.file_values.pop(legacy, None) is not None:
-                log.info("[%s] ignoré : réglage retiré de Localive", legacy)
+        _migrate(config.file_values)
         merge(config, config.file_values)
         log.info("Configuration: %s", file)
     elif path:

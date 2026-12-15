@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from localive import live
+from localive import live_tools as live
 from localive.llm import ToolCall
 from localive.tool_speech import TOOL_WAIT_NOTICE, model_tools, spoken_tool_result
 from tests.test_live import CLOCK_TOOL, Client
@@ -70,7 +70,7 @@ async def test_tool_summary_in_live(tool, direct, valid, multiple):
 
 
 async def test_wait_notice_tracks_outstanding_client_call(monkeypatch):
-    monkeypatch.setattr(live, "WAIT_NOTICE_SECONDS", .06)
+    monkeypatch.setattr("localive.replies.WAIT_NOTICE_SECONDS", .06)
     tool = "colis__suivre"
     c = Client([[ToolCall("", tool, '{"speak_summary":true}')]], tts_seconds=.02)
     c.session.config.voice.wait_notice = True

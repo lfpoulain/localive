@@ -11,6 +11,7 @@ Python package (native libwebrtc, CPU, ~0.1 ms per 10 ms frame).
 from __future__ import annotations
 
 import logging
+from collections import deque
 from dataclasses import replace
 
 import numpy as np
@@ -38,6 +39,8 @@ class EchoCanceller:
         self._apm = None
         self._near = np.zeros(0, dtype=np.int16)
         self._far = np.zeros(0, dtype=np.int16)
+        # Six seconds of paced 40 ms frames, isolated between sessions.
+        self._played: deque[np.ndarray] = deque(maxlen=150)
         if not self.enabled:
             return
         from livekit import rtc
@@ -52,6 +55,7 @@ class EchoCanceller:
         self._apm.set_stream_delay_ms(settings.delay_hint_ms)
 
     def reset_buffers(self) -> None:
+        self._played.clear()
         self._near = np.zeros(0, dtype=np.int16)
         self._far = np.zeros(0, dtype=np.int16)
 
@@ -61,6 +65,7 @@ class EchoCanceller:
 
     def far_end(self, audio: np.ndarray) -> None:
         """What is being sent to the speaker (float32, 16 kHz)."""
+        self._played.append(audio)
         if self._apm is None:
             return
         pcm = (np.clip(audio, -1, 1) * 32767).astype(np.int16)
@@ -68,6 +73,32 @@ class EchoCanceller:
         while len(self._far) >= STEP:
             chunk, self._far = self._far[:STEP], self._far[STEP:]
             self._apm.process_reverse_stream(self._frame(chunk))
+
+    def repeats_playback(self, audio: np.ndarray) -> bool:
+        """Reject strong copies of playback without asking a speech recognizer.
+
+        Align on a loud 50 ms window, then compare the entire utterance including any
+        extra speech. This only handles close copies. AEC3 handles the room response.
+        """
+        width = RATE // 20
+        frames = len(audio) // width
+        if not self._played or not frames:
+            return False
+        reference = np.concatenate(self._played)
+        if len(reference) < width:
+            return False
+        power = np.square(audio[: frames * width]).reshape(frames, width).sum(axis=1)
+        start = int(power.argmax()) * width
+        window = audio[start : start + width]
+        energy = np.cumsum(np.pad(np.square(reference), (1, 0)), dtype=np.float64)
+        norms = np.sqrt(np.maximum(energy[width:] - energy[:-width], 1e-10))
+        similarity = np.abs(np.correlate(reference, window, mode="valid")) / norms
+        offset = int(similarity.argmax()) - start
+        mic_start, ref_start = max(0, -offset), max(0, offset)
+        size = min(len(audio) - mic_start, len(reference) - ref_start)
+        played = reference[ref_start : ref_start + size]
+        scale = np.linalg.norm(played) * np.linalg.norm(audio)
+        return bool(scale > 0 and abs(played @ audio[mic_start : mic_start + size]) > 0.9 * scale)
 
     def near_end(self, audio: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Microphone chunk (float32, 16 kHz) -> (without the assistant's voice, untouched).

@@ -12,18 +12,18 @@ authors = [{ name = "Les Frères Poulain" }]
 requires-python = ">=3.12"
 dependencies = [
   "aiohttp>=3.12,<4",
-  "filelock>=3",           # coordinate the installer and server when fetching d3-mini
+  "filelock>=3",
   "numpy>=2,<3",
   "num2words>=0.5.14,<0.6",
   "onnxruntime>=1.20",      # Silero VAD
-  "moondream==2.6.1",       # Photon runtime for Parakeet Ultra, CPU or CUDA
-  "ptts>=0.6,<0.7",         # Phonon TTS runtime (Rust, CPU)
+  "ptts>=0.9,<0.10",        # Phonon TTS runtime (Rust, CPU)
   "huggingface-hub>=0.30",
   "livekit>=1.2,<2",        # WebRTC AudioProcessing (AEC3) for server-side echo cancellation
   "aiortc>=1.13,<2",        # OpenAI-compatible Live WebRTC transport (Cornelius mirror)
 ]
 
 [project.optional-dependencies]
+asr = ["moondream==2.6.1"]  # Photon for the optional Parakeet transcription
 dev = ["pytest>=8,<10", "pytest-asyncio>=1,<2", "ruff>=0.12"]
 
 [project.urls]
@@ -35,6 +35,10 @@ localive = "localive.__main__:main"
 
 [tool.hatch.version]
 path = "src/localive/__init__.py"
+
+[tool.uv]
+# Editable installations must refresh package metadata on a version-only change.
+cache-keys = [{ file = "pyproject.toml" }, { file = "src/localive/__init__.py" }, { file = "README.md" }]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/localive"]

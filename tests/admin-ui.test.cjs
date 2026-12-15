@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, "../src/localive/static/admi
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
 async function page(hash, initialStatus = {}) {
-  const status = { sessions: [], brains: ["qwen"], voices: {}, connection: { urls: [] }, ...initialStatus };
+  const status = { sessions: [], brains: ["realtime1"], voices: {}, connection: { urls: [] }, ...initialStatus };
   const model = { id: "m", path: "models/m.gguf", state: "downloading", family: "M" };
   const calls = [], timers = new Map(), nodes = new Map(), listeners = new Map();
   let timerId = 0;
@@ -70,47 +70,6 @@ test("home refresh preserves a manual copy selection until it is released", asyn
   context.window.getSelection = () => null;
   await tick(5000);
   assert.match(view.innerHTML, /<strong>next<\/strong>/);
-});
-
-test("the hangup method is shown when enabled and labels the local model", async () => {
-  const { context, view } = await page("#home");
-  context.turnSettings = { id: "turn", title: "Fin de tour", settings: [
-    { key: "turn.end_on_goodbye", type: "bool", label: "Raccrocher", value: false, choices: [] },
-    { key: "turn.goodbye_mode", type: "str", label: "Détection du raccrochage", value: "phrases",
-      choices: ["phrases", "d3"], only: "turn.end_on_goodbye=true" },
-  ] };
-  vm.runInContext("renderSection(turnSettings)", context);
-  assert.doesNotMatch(view.innerHTML, /data-key="turn.goodbye_mode"/);
-  vm.runInContext('state.dirty.set("turn.end_on_goodbye", true); renderSection(turnSettings)', context);
-  assert.match(view.innerHTML, /data-key="turn.goodbye_mode" aria-label="Détection du raccrochage"/);
-  assert.match(view.innerHTML, /Formules prédéfinies/);
-  assert.match(view.innerHTML, /Décideur local \(d3-mini\)/);
-});
-
-test("LM Studio reasoning follows the capabilities of the selected model", async () => {
-  const { context, view } = await page("#home");
-  const select = { value: "graded", isConnected: true };
-  const effort = {
-    value: "high",
-    options: ["auto", "off", "on", "low", "medium", "high"].map(value => ({ value })),
-    get selectedOptions() { return this.options.filter(o => o.value === this.value); },
-    dispatchEvent() {},
-  };
-  view.querySelector = selector => selector.includes("external_model") ? select : effort;
-  context.fetch = async () => ({ ok: true, json: async () => ({
-    models: ["graded", "toggle"], reasoning: { graded: ["low", "medium", "high"], toggle: ["off", "on"] },
-  }) });
-  context.Event = Event;
-  await vm.runInContext(`refreshExternalModels({
-    "brain.backend": {value: "lmstudio"}, "brain.external_url": {value: ""},
-    "brain.external_model": {value: "graded"}
-  })`, context);
-  const choices = () => effort.options.filter(o => !o.disabled).map(o => o.value);
-  assert.deepEqual(choices(), ["auto", "low", "medium", "high"]);
-  select.value = "toggle";
-  select.onchange();
-  assert.deepEqual(choices(), ["auto", "off", "on"]);
-  assert.equal(effort.value, "auto");
 });
 
 test("mobile menu closes on Escape and a cancelled navigation keeps the draft URL", async () => {
@@ -273,63 +232,33 @@ test("copying an endpoint works over LAN HTTP and leaves a manual selection when
   assert.equal(toast.textContent, "Adresse copiée.");
 });
 
-test("home displays the live endpoint and the current router state", async () => {
-  const connection = { urls: ["http://192.168.1.10:9000/v1"] };
-  const { view, tick, status } = await page("#home", { connection, tool_router_state: "idle" });
-  assert.match(view.innerHTML, /data-copy="ws:\/\/192\.168\.1\.10:9000\/live"/);
-  assert.match(view.innerHTML, /routeur en attente d’un grand catalogue/);
-  status.tool_router_state = "missing";
-  await tick(5000);
-  assert.match(view.innerHTML, /fichier du routeur absent/);
-  status.decision_model_state = "downloading";
-  status.decision_model_download_pct = 42;
-  await tick(5000);
-  assert.match(view.innerHTML, /téléchargement de d3-mini · 42 %/);
-  status.decision_model_download_pct = 100;
-  await tick(5000);
-  assert.match(view.innerHTML, /vérification des poids de d3-mini/);
-  status.decision_model_state = "download_failed";
-  await tick(5000);
-  assert.match(view.innerHTML, /téléchargement de d3-mini interrompu/);
-  status.decision_model_state = "idle";
-  status.tool_router_state = "off";
-  await tick(5000);
-  assert.match(view.innerHTML, /tri des outils désactivé/);
-  status.tool_router_state = "loading";
-  await tick(5000);
-  assert.match(view.innerHTML, /chargement du routeur/);
-  status.tool_router = true;
-  status.tool_router_file = "routeur A&B.gguf";
-  await tick(5000);
-  assert.match(view.innerHTML, /routeur prêt \(routeur A&amp;B\.gguf\)/);
+test("home prioritizes Cornelius and reports the actual microphone and network state", async () => {
+  const connection = { urls: ["http://192.168.1.10:9000/v1"], lan: true, api_key_required: false };
+  const sessions = [{ id: "session1", state: "speaking", microphone: "held", transcription: "active", last_audio_latency_ms: 776 }];
+  const { view, tick } = await page("#home", {
+    connection, sessions, brain_hears_audio: true, brain_label: "LFP · Français E192",
+    wait_for_reply: true, tool_router_state: "missing",
+  });
+  assert.ok(view.innerHTML.includes('data-copy="http://192.168.1.10:9000/v1"'));
+  assert.match(view.innerHTML, /réseau sans jeton/);
+  assert.match(view.innerHTML, /En pause<\/td>/);
+  assert.match(view.innerHTML, /Parakeet<\/th>/);
+  assert.match(view.innerHTML, /Actif<\/td>/);
+  assert.match(view.innerHTML, /776 ms/);
+  assert.match(view.innerHTML, /LFP · Français E192/);
+  assert.doesNotMatch(view.innerHTML, /d3-mini|routeur|WebSocket Live/);
+  sessions[0].microphone = "open";
+  sessions[0].transcription = "off";
+  connection.api_key_required = true;
+  await tick(1000);
+  assert.match(view.innerHTML, /Ouvert<\/td>/);
+  assert.match(view.innerHTML, /Désactivé<\/td>/);
+  assert.doesNotMatch(view.innerHTML, /réseau sans jeton/);
 });
 
-test("a brain that hears the voice shows only Localive's integration settings", async () => {
-  const { context, view } = await page("#home");
-  const setting = (key, extra = {}) => ({
-    key, label: key, help: "", choices: [], choice_labels: {}, value: "", default: "",
-    type: "str", only: "", hearing: false, advanced: false, ...extra,
-  });
-  context.schemaForTest = {
-    hearing_models: ["models/R/fr.gguf"],
-    groups: [{ id: "brain", title: "Cerveau", intro: "Intro générale", settings: [
-      setting("brain.backend", { value: "localive", choices: ["localive", "ollama"] }),
-      setting("brain.model", { value: "models/R/fr.gguf", choices: ["models/R/fr.gguf", "models/q.gguf"],
-                               only: "brain.backend=localive", hearing: true }),
-      setting("brain.reasoning_level", { value: "off", choices: ["off", "low"], only: "brain.backend=localive" }),
-      setting("llm.temperature", { value: 0.6, type: "float", hearing: true }),
-      setting("routing.enabled", { value: true, type: "bool" }),
-    ] }],
-  };
-  vm.runInContext("state.schema = schemaForTest; renderSection(state.schema.groups[0])", context);
-  assert.match(view.innerHTML, /data-row="brain.model"/);
-  assert.match(view.innerHTML, /data-row="llm.temperature"/);
-  assert.doesNotMatch(view.innerHTML, /data-row="brain.backend"|data-row="brain.reasoning_level"|data-row="routing.enabled"/);
-  assert.match(view.innerHTML, /Écoute directe · intégration Localive/);
-
-  // Another model (it reads the transcript): the whole page is back.
-  vm.runInContext('state.dirty.set("brain.model", "models/q.gguf"); renderSection(state.schema.groups[0])', context);
-  assert.match(view.innerHTML, /data-row="brain.backend"/);
-  assert.match(view.innerHTML, /data-row="routing.enabled"/);
-  assert.match(view.innerHTML, /Intro générale/);
+test("Realtime1 offers a download before the first profile is available", async () => {
+  const { view } = await page("#brain");
+  assert.match(view.innerHTML, /Téléchargez une version/);
+  assert.match(view.innerHTML, /Realtime1-Mini-Thinker/);
+  assert.doesNotMatch(view.innerHTML, /hf-repo|Ollama|Qwen/);
 });

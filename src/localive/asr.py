@@ -49,17 +49,27 @@ class Transcriber:
         self.config = config
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
         self._speech = None
+        self.loaded = False
         self._closed = False
         self.label = f"{config.asr.model} (Photon, {config.asr.device})"
 
     def _load(self) -> None:
+        # All sessions share this single worker. Recheck here after queued loads or
+        # cancellation of a session while Photon was still starting.
+        if self.loaded or self._closed:
+            return
         import moondream
 
         started = time.perf_counter()
         device = {} if self.config.asr.device == "auto" else {"device": self.config.asr.device}
         self._speech = moondream.photon(self.config.asr.model, **device)
-        self._speech.__enter__()
-        self._decode(np.zeros(16000, dtype=np.float32))  # warm-up: first call compiles kernels
+        try:
+            self._speech.__enter__()
+            self._decode(np.zeros(16000, dtype=np.float32))
+        except Exception:
+            self._unload()
+            raise
+        self.loaded = True
         log.info("Parakeet ready in %.1f s (%s)", time.perf_counter() - started, self.label)
 
     async def start(self) -> None:
@@ -104,6 +114,7 @@ class Transcriber:
         self._executor.shutdown(wait=False)
 
     def _unload(self) -> None:
+        self.loaded = False
         if self._speech is not None:
             try:
                 self._speech.__exit__(None, None, None)

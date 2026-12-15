@@ -77,20 +77,32 @@ class OutputTrack:
                 super().__init__()
                 self._buffer: deque[np.ndarray] = deque()
                 self._buffered = 0
+                self._speech_left = 0  # samples up to the last non-silent frame
                 self._start: float | None = None
                 self._pts = 0
 
             # AudioSink (LiveSession.Output) -----------------------------------
+            @property
+            def speech_pending(self) -> bool:
+                return self._speech_left > 0
+
             def push(self, frame: np.ndarray) -> None:
                 pcm = (np.clip(frame, -1.0, 1.0) * 32767).astype(np.int16)
                 self._buffer.append(pcm)
                 self._buffered += len(pcm)
+                if pcm.any():
+                    self._speech_left = self._buffered
                 while self._buffered > MAX_BUFFER_S * RATE and self._buffer:
-                    self._buffered -= len(self._buffer.popleft())
+                    self._advance(len(self._buffer.popleft()))
+
+            def _advance(self, count: int) -> None:
+                self._buffered -= count
+                self._speech_left = max(0, self._speech_left - count)
 
             def clear(self) -> None:
                 self._buffer.clear()
                 self._buffered = 0
+                self._speech_left = 0
 
             # aiortc -----------------------------------------------------------
             def _take(self) -> np.ndarray:
@@ -105,7 +117,7 @@ class OutputTrack:
                         self._buffer.popleft()
                     else:
                         self._buffer[0] = head[n:]
-                self._buffered -= filled
+                self._advance(filled)
                 return out
 
             async def recv(self):

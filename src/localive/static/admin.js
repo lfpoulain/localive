@@ -75,7 +75,7 @@ function toast(text, error = false) {
 // ------------------------------------------------------------- navigation
 const PAGES = [
   { id: "home", title: "Accueil", icon: "home" },
-  { id: "connect", title: "Connecter un client", icon: "plug" },
+  { id: "connect", title: "Cornelius", icon: "plug" },
 ];
 
 function renderNav() {
@@ -129,6 +129,7 @@ async function route() {
   const version = ++state.pageVersion;
   state.homeMarkup = "";
   clearTimeout(state.homeTimer);
+  clearTimeout(renderModels.timer);
   state.timers.forEach(clearInterval);
   state.timers = [];
   const page = location.hash.slice(1) || "home";
@@ -232,33 +233,16 @@ const SEARCH_TEXT = {
   docker_stopped: "Docker arrêté", unreachable: "injoignable", error: "erreur",
 };
 
-const ROUTER_TEXT = {
-  off: "tri des outils désactivé · catalogue complet",
-  missing: "fichier du routeur absent · catalogue complet",
-  download_failed: "téléchargement de d3-mini interrompu · reprise au prochain besoin",
-  idle: "routeur en attente d’un grand catalogue",
-  loading: "chargement du routeur",
-  unavailable: "routeur indisponible · catalogue complet",
-};
-const SESSION_TEXT = { listening: "À l’écoute", thinking: "Réflexion", speaking: "Prise de parole" };
-
-function routerStatus(s) {
-  if (s.decision_model_state === "downloading") {
-    return s.decision_model_download_pct === 100
-      ? "vérification des poids de d3-mini"
-      : `téléchargement de d3-mini · ${s.decision_model_download_pct} %`;
-  }
-  if (s.decision_model_state === "download_failed") return ROUTER_TEXT.download_failed;
-  if (s.tool_router) return s.tool_router_file ? `routeur prêt (${s.tool_router_file})` : "routeur prêt";
-  return ROUTER_TEXT[s.tool_router_state] || "catalogue complet";
-}
+const SESSION_TEXT = { listening: "À l’écoute", thinking: "Réflexion", speaking: "Parole" };
+const ASR_TEXT = { off: "Désactivé", loading: "Chargement", active: "Actif", unavailable: "Indisponible" };
+const MIC_TEXT = { open: "Ouvert", held: "En pause", muted: "Coupé par le client" };
 
 async function renderHome(version) {
   const s = await refreshStatus();
   if (version !== state.pageVersion) return;
   // Schedule after the request finishes; leave the token form alone while it is being edited.
   const hfAccess = (s?.error_kind || "").startsWith("hf_");
-  if (!hfAccess) state.homeTimer = setTimeout(() => renderHome(version), 5000);
+  if (!hfAccess) state.homeTimer = setTimeout(() => renderHome(version), s?.sessions.length ? 1000 : 5000);
   if (!s) {
     state.homeMarkup = "";
     view.innerHTML = `<div class="page-head"><h1>Localive</h1><p class="muted">Le serveur ne répond pas.</p></div>`;
@@ -266,10 +250,11 @@ async function renderHome(version) {
   }
   const search = s.search || {};
   const firstUrl = s.connection.urls[0];
+  const unsecured = s.connection.lan && !s.connection.api_key_required;
   const uptime = s.uptime_s > 3600 ? `${Math.floor(s.uptime_s / 3600)} h ${Math.floor((s.uptime_s % 3600) / 60)} min` : `${Math.floor(s.uptime_s / 60)} min`;
   const sessions = s.sessions.length
-    ? `<div class="session-table" role="region" aria-label="Conversations en cours" tabindex="0"><table><thead><tr><th>Session</th><th>Transport</th><th>État</th><th>Cerveau</th><th>Voix</th></tr></thead><tbody>${s.sessions
-        .map((x) => `<tr><td class="mono">${esc(x.id.slice(-8))}</td><td>${x.transport === "webrtc" ? "WebRTC" : "WebSocket"}</td><td>${esc(SESSION_TEXT[x.state] || x.state)}</td><td>${esc(x.brain)}</td><td>${esc(x.voice)}</td></tr>`)
+    ? `<div class="session-table" role="region" aria-label="Conversations en cours" tabindex="0"><table><thead><tr><th>Session</th><th>Transport</th><th>État</th><th>Micro</th><th>Parakeet</th><th>Premier son prêt</th></tr></thead><tbody>${s.sessions
+        .map((x) => `<tr><td class="mono">${esc(x.id.slice(-8))}</td><td>${x.transport === "webrtc" ? "WebRTC" : "WebSocket"}</td><td>${esc(SESSION_TEXT[x.state] || x.state)}</td><td>${esc(MIC_TEXT[x.microphone] || "—")}</td><td>${esc(ASR_TEXT[x.transcription] || "—")}</td><td>${Number.isFinite(x.last_audio_latency_ms) ? fmtNumber(x.last_audio_latency_ms) + " ms" : "—"}</td></tr>`)
         .join("")}</tbody></table></div>`
     : `<p class="muted">Aucune conversation en cours.</p>`;
   const markup = `
@@ -279,13 +264,22 @@ async function renderHome(version) {
     </div>
     ${hfAccess ? hfCard(s.error_kind) : ""}
     <div class="card connection-card">
-      <div class="card-head"><h2>Adresse WebSocket Live</h2><a class="btn small" href="#connect">Connecter un client</a></div>
-      ${firstUrl ? copyAddress(liveSocketUrl(firstUrl)) : ""}
+      <div class="card-head"><h2>Serveur Live de Cornelius</h2><a class="btn small" href="#connect">Connexion</a></div>
+      ${firstUrl ? copyAddress(firstUrl) : ""}
+      ${unsecured ? '<p class="network-note">Le serveur accepte les connexions réseau sans jeton. <a href="#server">Régler l’accès</a></p>' : ""}
     </div>
     <div class="grid">
-      <div class="card stat"><span class="eyebrow">Écoute</span><strong>${esc(s.asr || "—")}</strong><small>transcription</small></div>
-      <div class="card stat"><span class="eyebrow">Cerveau</span><strong>${esc(s.brain_file || s.brain)}</strong><small>${s.brain_hears_audio ? "Écoute directe de la voix · " : ""}${esc(routerStatus(s))}</small></div>
-      <div class="card stat"><span class="eyebrow">Voix</span><strong>${esc(s.voices.female)} · ${esc(s.voices.male)}</strong><small>${esc(s.tts || "Phonon")}</small></div>
+      <div class="card stat">
+        <div class="card-head"><span class="eyebrow">Modèle</span><a href="#brain">Realtime1</a></div>
+        <strong>${esc(s.brain_label || s.brain_file || s.brain)}</strong>
+        <small>${s.brain_hears_audio ? "Écoute directe · outils de Cornelius" : s.ready ? "Transcription seule" : "Écoute directe en attente"}</small>
+      </div>
+      <div class="card stat">
+        <div class="card-head"><span class="eyebrow">Micro</span><a href="#turn">Conversation</a></div>
+        <strong>${s.wait_for_reply ? "Chacun son tour" : "Au choix de Cornelius"}</strong>
+        <small>${s.wait_for_reply ? "En pause jusqu’à la fin de chaque réponse" : "Les interruptions sont possibles sauf si le client les bloque."}</small>
+      </div>
+      <div class="card stat"><span class="eyebrow">Voix</span><strong>${esc(s.voices.female)} · ${esc(s.voices.male)}</strong><small>Phonon · synthèse vocale</small></div>
       <div class="card stat"><span class="eyebrow">Recherche web</span>
         <div class="row">${statePill(search.state === "ready", ["idle", "starting", "off"].includes(search.state), SEARCH_TEXT[search.state] || search.state)}</div>
         <small>${esc(search.message || "")}</small>
@@ -404,32 +398,32 @@ async function renderConnect() {
   const c = s.connection;
   view.innerHTML = `
     <div class="page-head">
-      <h1>Connecter un client</h1>
+      <h1>Brancher Cornelius</h1>
     </div>
     <div class="card">
-      <h2>Application WebSocket</h2>
-      <p class="muted">Ouvrez la connexion et envoyez <code>{"type":"session.start","session":{}}</code>. Après <code>session.started</code>, envoyez le son en PCM16 mono à 16 kHz.</p>
-      ${c.urls.map(liveSocketUrl).map(copyAddress).join("")}
-      ${c.api_key_required ? '<p class="muted">Envoyez le jeton Localive dans l’en-tête <code>Authorization: Bearer &lt;jeton&gt;</code>.</p>' : ""}
-    </div>
-    <div class="card">
-      <h2>Cornelius</h2>
+      <h2>Voix de Cornelius</h2>
       <ol class="steps">
         <li><strong>Dans Cornelius, ouvrez Administration → Mise en route → Voix de Cornelius.</strong>
           <p class="muted">Fournisseur de la conversation : <strong>OpenAI</strong>.</p></li>
         <li><strong>Dans « Serveur Live », collez l'adresse de Localive.</strong>
           <p class="muted">Utilisez l’adresse du réseau si Cornelius tourne sur une autre machine. L’adresse de boucle locale désigne la machine du client.</p>
           ${c.urls.map(copyAddress).join("")}</li>
-        <li><strong>Clé OpenAI de Cornelius (OPENAI_API_KEY) :</strong>
+        <li><strong>Renseignez la clé de Cornelius (OPENAI_API_KEY).</strong>
           <p class="muted">${c.api_key_required
-            ? "Cornelius envoie sa clé à Localive comme jeton : elle doit être <strong>identique au jeton d'accès de Localive</strong> (Serveur et sécurité)."
-            : "Cornelius en exige une : gardez la vôtre si vous en avez une (ses autres fonctions s'en servent), sinon mettez n'importe quelle valeur. Localive l'ignore, et la conversation ne passe plus par OpenAI."}</p></li>
+            ? "Cornelius envoie cette valeur à Localive. Utilisez le <strong>même jeton d’accès</strong> dans Serveur."
+            : "Cornelius exige une clé et la transmet à Localive. Pour un usage entièrement local, choisissez une valeur dédiée. Localive ignore cette valeur tant que le jeton est vide."}</p></li>
         <li><strong>Cornelius sur une autre machine ?</strong>
-          <p class="muted">Dans <a href="#server">Serveur et sécurité</a>, mettez l'adresse d'écoute à <code>0.0.0.0</code>, définissez un jeton, puis redémarrez Localive.</p></li>
+          <p class="muted">Dans <a href="#server">Serveur</a>, mettez l'adresse d'écoute à <code>0.0.0.0</code>, définissez un jeton, puis redémarrez Localive.</p></li>
         <li><strong>Lancez une conversation.</strong>
           <p class="muted">Elle apparaît sur l'<a href="#home">accueil</a>. En cas de souci, le <a href="#log">journal</a> dit pourquoi.</p></li>
       </ol>
-    </div>`;
+    </div>
+    <details class="card">
+      <summary>Autres clients WebSocket</summary>
+      <p class="muted">Envoyez <code>{"type":"session.start","session":{}}</code> puis, après <code>session.started</code>, du PCM16 mono à 16 kHz.</p>
+      ${c.urls.map(liveSocketUrl).map(copyAddress).join("")}
+      ${c.api_key_required ? '<p class="muted">Ajoutez <code>Authorization: Bearer &lt;jeton&gt;</code> à la connexion.</p>' : ""}
+    </details>`;
   bindCopy();
 }
 
@@ -444,8 +438,7 @@ function valueOf(setting) {
 }
 
 const CHOICE_LABELS = { female: "Féminine", male: "Masculine", off: "Désactivée", searxng: "SearXNG", auto: "Automatique", cuda: "NVIDIA (CUDA)", cpu: "Processeur",
-  phrases: "Formules prédéfinies", d3: "Décideur local (d3-mini)",
-  localive: "Localive (llama.cpp intégré)", ollama: "Ollama", lmstudio: "LM Studio", openai: "Autre serveur compatible OpenAI" };
+};
 
 const choiceLabel = (setting, value) => setting.choice_labels?.[value] ?? CHOICE_LABELS[value] ?? value;
 
@@ -454,10 +447,9 @@ function control(setting) {
   const id = `s-${setting.key.replace(/\W/g, "-")}`;
   const describedBy = setting.help ? ` aria-describedby="${id}-help"` : "";
   const attrs = `id="${id}" data-key="${esc(setting.key)}" aria-label="${esc(setting.label)}"${describedBy}`;
-  if (setting.dynamic === "external_models") {
-    const options = [...new Set([value, ...(state.externalModels || [])].filter(Boolean))];
-    return `<div class="row"><select ${attrs}>${options.length ? "" : '<option value="">—</option>'}${options.map((m) => `<option value="${esc(m)}" ${m === value ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>
-      <button class="btn small" type="button" data-refresh-models>Actualiser</button></div>`;
+  if (setting.key === "brain.model" && !setting.choices.includes(value)) {
+    const hint = setting.choices.length ? "Choisir une version" : "Téléchargez une version";
+    return `<select ${attrs} ${setting.choices.length ? "" : "disabled"}><option value="" selected disabled>${hint}</option>${setting.choices.map((c) => `<option value="${esc(c)}">${esc(choiceLabel(setting, c))}</option>`).join("")}</select>`;
   }
   if (setting.choices.length) {
     return `<select ${attrs}>${setting.choices.map((c) => `<option value="${esc(c)}" ${c === value ? "selected" : ""}>${esc(choiceLabel(setting, c))}</option>`).join("")}</select>`;
@@ -482,6 +474,7 @@ function control(setting) {
 function describeDefault(setting) {
   if (setting.secret) return setting.is_set ? '<button class="linklike" data-clear>Effacer</button>' : "";
   const d = setting.default;
+  if (setting.key === "brain.model" || setting.key === "turn.wait_for_reply") return "";
   const shown = typeof d === "boolean" ? (d ? "activé" : "désactivé")
     : d === "" ? "vide"
     : setting.choices.length ? choiceLabel(setting, d)
@@ -499,140 +492,34 @@ function settingRow(setting, pending) {
       ${setting.help ? `<p class="setting-help" id="${id}-help">${esc(setting.help)}</p>` : ""}
       <div class="setting-meta">${describeDefault(setting)}
         ${setting.restart ? `<span class="tag">${pending.has(setting.key) ? "redémarrage en attente" : "au redémarrage"}</span>` : ""}
-        <span class="mono">${esc(setting.key)}</span></div>
+        ${setting.advanced ? `<span class="mono">${esc(setting.key)}</span>` : ""}</div>
     </div>
     <div class="setting-control">${control(setting)}</div>
   </div>`;
 }
 
-// A setting that only applies to one choice of another (brain.backend=localive) is hidden
-// otherwise, following the value being edited.
-function shown(setting, group) {
-  const match = /^([\w.]+)(!?=)(.*)$/.exec(setting.only || "");
-  if (!match) return true;
-  const other = group.settings.find((s) => s.key === match[1]);
-  if (!other) return true;
-  const equal = String(valueOf(other)) === match[3];
-  return match[2] === "=" ? equal : !equal;
-}
-
-// The chosen model hears the voice (an audio encoder next to it): Localive's own integration.
-// The page keeps only what applies to it, without the engine, reasoning or tool-routing choices.
-function hearingBrain(group) {
-  if (group.id !== "brain") return false;
-  const byKey = Object.fromEntries(group.settings.map((s) => [s.key, s]));
-  if (!byKey["brain.model"]) return false;
-  if (byKey["brain.backend"] && valueOf(byKey["brain.backend"]) !== "localive") return false;
-  if (byKey["brain.audio_input"] && valueOf(byKey["brain.audio_input"]) === "off") return false;
-  return (state.schema?.hearing_models || []).includes(valueOf(byKey["brain.model"]));
-}
-
-const HEARING_INTRO = "Ce cerveau entend directement ta voix : c’est l’intégration de Localive pour Realtime1-Mini-Thinker. Moteur, encodeur audio, outils et réponse anticipée sont réglés pour lui ; Parakeet transcrit toujours pour Cornelius. Fish Audio conseille une créativité de 0,6.";
-
 function renderSection(group) {
   const pending = new Set(state.status?.restart_pending || []);
-  const hearing = hearingBrain(group);
-  const visible = group.settings.filter((s) => shown(s, group) && (!hearing || s.hearing));
-  const basic = visible.filter((s) => !s.advanced);
-  const advanced = visible.filter((s) => s.advanced);
+  const basic = group.settings.filter((s) => !s.advanced);
+  const advanced = group.settings.filter((s) => s.advanced);
   view.innerHTML = `
     <div class="page-head">
       <span class="eyebrow">Réglages</span>
       <h1>${esc(group.title)}</h1>
-      <p class="muted">${esc(hearing ? HEARING_INTRO : group.intro)}</p>
-      ${hearing ? '<p><span class="tag">Écoute directe · intégration Localive</span></p>' : ""}
+      <p class="muted">${esc(group.intro)}</p>
     </div>
     ${advanced.length ? `<div class="toolbar"><span class="muted">${basic.length} réglage${basic.length > 1 ? "s" : ""} essentiel${basic.length > 1 ? "s" : ""}, ${advanced.length} avancé${advanced.length > 1 ? "s" : ""}</span>
       <label class="row"><span class="muted">Réglages avancés</span><span class="switch"><input type="checkbox" id="show-advanced" ${state.advanced ? "checked" : ""}><span></span></span></label></div>` : ""}
     <div class="card">${basic.map((s) => settingRow(s, pending)).join("")}</div>
     ${advanced.length && state.advanced ? `<div class="card"><span class="eyebrow" style="margin-bottom:6px">Avancé</span>${advanced.map((s) => settingRow(s, pending)).join("")}</div>` : ""}
-    ${group.id === "brain" && shown({ only: "brain.backend=localive" }, group) ? `<div class="card" id="models-card"><span class="eyebrow">Télécharger d'autres modèles</span>
-      <p class="muted">Pour le moteur Localive (llama.cpp). Vérifiés comme à l'installation et repris en cas de coupure. Une fois téléchargé, un modèle apparaît dans « Modèle de raisonnement » ci-dessus : choisissez-le, enregistrez, puis redémarrez Localive. La taille est celle du fichier : il faut un peu plus de mémoire vidéo.</p>
+    ${group.id === "brain" ? `<div class="card" id="models-card">
+      <h2>Realtime1-Mini-Thinker</h2>
+      <p class="muted">Les tailles incluent l’encodeur partagé. Localive vérifie chaque fichier téléchargé.</p>
       <div id="models-list"><p class="muted">Chargement…</p></div>
-      <div class="setting">
-        <div class="setting-text">
-          <span class="setting-title">Autre modèle GGUF de Hugging Face</span>
-          <p class="setting-help">Le nom d'un dépôt public, par exemple <span class="mono">unsloth/Qwen3.5-4B-GGUF</span>, puis le fichier à télécharger (Q4_K_M : bon compromis).</p>
-          <div id="hf-files"></div>
-        </div>
-        <div class="setting-control"><div class="row"><input type="text" id="hf-repo" placeholder="auteur/nom" spellcheck="false" aria-label="Dépôt Hugging Face"><button class="btn small" id="hf-list">Voir les fichiers</button></div></div>
-      </div></div>` : ""}`;
+      <small class="muted">Licence Fish Audio Community 1.1</small>
+    </div>` : ""}`;
   bindSection(group);
-  if (group.id === "brain") {
-    renderModels();
-    bindExternalModels(group);
-  }
-}
-
-// ------------------------------------------------- Ollama / LM Studio brain
-function bindExternalModels(group) {
-  const byKey = Object.fromEntries(group.settings.map((s) => [s.key, s]));
-  const row = view.querySelector('[data-row="brain.external_model"]');
-  if (!row || !byKey["brain.backend"]) return;
-  const help = row.querySelector(".setting-text");
-  const status = document.createElement("p");
-  status.className = "setting-help";
-  status.id = "external-models-status";
-  help.append(status);
-  const refresh = () => refreshExternalModels(byKey);
-  row.querySelector("[data-refresh-models]").onclick = refresh;
-  view.querySelector('[data-key="brain.external_url"]')?.addEventListener("change", refresh);
-  refresh();
-}
-
-let modelLookup = 0;
-
-async function refreshExternalModels(byKey) {
-  const lookup = ++modelLookup;
-  const select = view.querySelector('[data-key="brain.external_model"]');
-  const status = $("#external-models-status");
-  if (!select || !status) return;
-  const backend = valueOf(byKey["brain.backend"]);
-  select.disabled = backend === "localive";
-  if (backend === "localive") {
-    status.textContent = "Moteur Localive : le modèle se choisit dans « Modèle de raisonnement ».";
-    return;
-  }
-  status.textContent = "Recherche des modèles…";
-  try {
-    const result = await api("/api/brain/models", {
-      method: "POST",
-      body: JSON.stringify({ backend, url: valueOf(byKey["brain.external_url"]) }),
-    });
-    if (lookup !== modelLookup || !select.isConnected) return;
-    if (result.error) {
-      status.textContent = result.error;
-      return;
-    }
-    state.externalModels = result.models;
-    const current = valueOf(byKey["brain.external_model"]);
-    const options = [...new Set([current, ...result.models].filter(Boolean))];
-    select.innerHTML = options.map((m) => `<option value="${esc(m)}" ${m === current ? "selected" : ""}>${esc(m)}${result.models.includes(m) ? "" : " (absent du serveur)"}</option>`).join("");
-    if (!current && result.models.length) {
-      select.value = result.models[0];
-      select.dispatchEvent(new Event("input"));
-    }
-    const effort = view.querySelector('[data-key="llm.lmstudio_reasoning"]');
-    if (effort && backend === "lmstudio") {
-      const syncLevels = () => {
-        const supported = result.reasoning?.[select.value];
-        for (const option of effort.options) {
-          option.disabled = Array.isArray(supported) && option.value !== "auto" && !supported.includes(option.value);
-        }
-        if (effort.selectedOptions[0]?.disabled) {
-          effort.value = "auto";
-          effort.dispatchEvent(new Event("change"));
-        }
-      };
-      select.onchange = syncLevels;
-      syncLevels();
-    }
-    status.textContent = result.models.length
-      ? `${result.models.length} modèle${result.models.length > 1 ? "s" : ""} sur ${result.url}.`
-      : `Aucun modèle sur ${result.url} : téléchargez-en un dans ce logiciel.`;
-  } catch (error) {
-    status.textContent = error.message;
-  }
+  if (group.id === "brain") renderModels();
 }
 
 // ------------------------------------------------------------ model downloads
@@ -664,18 +551,6 @@ function modelRow(m) {
   </div>`;
 }
 
-const openFamilies = new Set();
-
-function familyBlock(family, rows) {
-  const busy = rows.some((m) => m.state === "downloading" || m.state === "verifying" || m.state === "error");
-  const installed = rows.filter((m) => m.installed).length;
-  const open = openFamilies.has(family) || busy;
-  return `<details class="family" data-family="${esc(family)}" ${open ? "open" : ""}>
-    <summary><span class="setting-title">${esc(family)}</span> <span class="muted">${rows.length} modèle${rows.length > 1 ? "s" : ""}${installed ? `, ${installed} installé${installed > 1 ? "s" : ""}` : ""}</span></summary>
-    ${rows.map(modelRow).join("")}
-  </details>`;
-}
-
 async function startDownload(body) {
   try {
     await api("/api/models/download", { method: "POST", body: JSON.stringify(body) });
@@ -688,7 +563,6 @@ async function startDownload(body) {
 async function renderModels() {
   const box = $("#models-list");
   if (!box) return;
-  bindCustomModel();
   let list;
   try {
     list = (await api("/api/models")).models;
@@ -697,15 +571,10 @@ async function renderModels() {
     return;
   }
   const active = list.some((m) => m.state === "downloading" || m.state === "verifying");
-  const families = [...new Set(list.map((m) => m.family))];
-  box.innerHTML = families.map((f) => familyBlock(f, list.filter((m) => m.family === f))).join("");
-  box.querySelectorAll("details.family").forEach((details) => {
-    details.addEventListener("toggle", () => {
-      if (details.open) openFamilies.add(details.dataset.family);
-      else openFamilies.delete(details.dataset.family);
-    });
-  });
+  if ($("#models-list") !== box) return;
+  box.innerHTML = list.map(modelRow).join("");
   box.querySelectorAll("[data-download]").forEach((button) => {
+    button.disabled = active;
     button.onclick = () => {
       button.disabled = true;
       startDownload({ id: button.dataset.download });
@@ -727,36 +596,6 @@ async function renderModels() {
     return;
   }
   if (active) renderModels.timer = setTimeout(() => (location.hash.slice(1) === "brain") && renderModels(), 1500);
-}
-
-function bindCustomModel() {
-  const button = $("#hf-list");
-  const input = $("#hf-repo");
-  if (!button || button.dataset.bound) return;
-  button.dataset.bound = "1";
-  input.addEventListener("keydown", (event) => event.key === "Enter" && button.click());
-  button.onclick = async () => {
-    const repo = input.value.trim().replace(/^https?:\/\/huggingface\.co\//, "").replace(/\/$/, "");
-    const box = $("#hf-files");
-    if (!repo) return input.focus();
-    button.disabled = true;
-    box.innerHTML = '<p class="setting-help">Lecture du dépôt…</p>';
-    try {
-      const result = await api("/api/models/files", { method: "POST", body: JSON.stringify({ repo }) });
-      box.innerHTML = result.files.map((f) => `<div class="row" style="justify-content:space-between;margin-top:6px">
-          <span class="mono">${esc(f.file)} <span class="muted">${fmtNumber(f.size_gb)} Go</span></span>
-          <button class="btn small" data-repo="${esc(result.repo)}" data-file="${esc(f.file)}">Télécharger</button></div>`).join("");
-      box.querySelectorAll("[data-file]").forEach((b) => {
-        b.onclick = () => {
-          b.disabled = true;
-          startDownload({ repo: b.dataset.repo, file: b.dataset.file });
-        };
-      });
-    } catch (error) {
-      box.innerHTML = `<p class="setting-help" style="color:var(--destructive)">${esc(error.message)}</p>`;
-    }
-    button.disabled = false;
-  };
 }
 
 function bindSection(group) {
@@ -782,11 +621,6 @@ function bindSection(group) {
       const range = view.querySelector(`[data-mirror="${input.id}"]`);
       if (range && range.value !== input.value) range.value = input.value;
       renderSavebar();
-      // Other settings depend on this one (the brain's engine): show the right ones.
-      const hearingKey = group.id === "brain" && ["brain.model", "brain.audio_input"].includes(setting.key);
-      if (hearingKey || group.settings.some((s) => (s.only || "").startsWith(`${setting.key}=`) || (s.only || "").startsWith(`${setting.key}!=`))) {
-        renderSection(group);
-      }
     };
     input.addEventListener(setting.type === "bool" || setting.choices.length ? "change" : "input", update);
   });

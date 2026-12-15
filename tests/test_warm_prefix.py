@@ -2,9 +2,10 @@
 
 import json
 
-from localive import live
+from localive import replies as live
 from localive.config import load_config
-from localive.live import Services, save_prefix, warm_from_saved
+from localive.live import Services
+from localive.replies import save_prefix, warm_from_saved
 
 
 class FakeChat:
@@ -25,7 +26,7 @@ async def test_saved_prefix_warms_the_same_model_only(tmp_path):
     assert chat.calls == []
     path = config.path(live.PREFIX_FILE)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps({"model": config.brain_identity(), "messages": [], "tools": []}),
+    path.write_text(json.dumps({"model": config.brain.model, "messages": [], "tools": []}),
                     encoding="utf-8")
     await warm_from_saved(services)  # older prefixes can contain retired instructions and tools
     assert chat.calls == []

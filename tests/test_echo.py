@@ -54,6 +54,18 @@ def test_disabled_is_transparent():
     assert np.array_equal(mic, out)
 
 
+def test_playback_match_keeps_a_new_voice_and_forgets_the_previous_session():
+    canceller = EchoCanceller(Config())
+    rng = np.random.default_rng(42)
+    far, other = rng.normal(0, 0.1, (2, RATE)).astype(np.float32)
+    for i in range(0, RATE, 640):
+        canceller.far_end(far[i : i + 640])
+    assert canceller.repeats_playback(np.pad(far * 0.35, (458, 212)))
+    assert not canceller.repeats_playback(far * 0.35 + other)
+    canceller.reset_buffers()
+    assert not canceller.repeats_playback(far)
+
+
 def test_pool_applies_changed_native_filter_settings():
     from localive.echo import EchoPool
 

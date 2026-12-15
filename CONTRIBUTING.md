@@ -15,8 +15,9 @@ Ouvrez une *issue* avec :
 
 1. Installez Localive, puis ajoutez les dépendances de développement en suivant [Développement](docs/developpement.md).
 2. Lancez les tests et le lint : `python -m pytest` et `python -m ruff check src tests`.
-3. Si vous touchez aux consignes du cerveau ou au décideur, mesurez avant et après avec
-   `bench/prompts/run.py` et `bench/decision/compare_models.py`, et donnez les chiffres.
+3. Si vous modifiez les consignes ou les outils, comparez les résultats de
+   `bench/prompts/run.py` avant et après. Pour la voix, rejouez les mêmes WAV avec
+   `scripts/live_client.py --profile cornelius` et précisez la variante de Realtime1.
 4. Si vous ajoutez un réglage, expliquez-le dans `settings.py` et régénérez
    `docs/reglages.md` (`python -m localive.settings > docs/reglages.md`).
 

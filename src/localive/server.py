@@ -10,7 +10,6 @@ import hmac
 import ipaddress
 import json
 import logging
-import os
 import socket
 import time
 import webbrowser
@@ -21,23 +20,15 @@ from urllib.parse import urlsplit
 import aiohttp
 from aiohttp import web
 
-from . import __version__, hf, install, settings
+from . import __version__, hf, settings
 from .asr import Transcriber
-from .config import (
-    BRAIN_SERVERS,
-    DEFAULT_ROUTER,
-    GOODBYE_MODES,
-    VULKAN_RUNTIME,
-    AltBrainConfig,
-    Config,
-)
-from .decision import Arbiter, warm_up_arbiter
+from .config import Config
 from .echo import EchoPool
 from .engines import Brain
-from .live import LiveSession, Services, warm_from_saved
+from .live import LiveSession, Services
 from .llm import ChatClient
-from .models import Downloads, repo_files
-from .routing import ToolRouter
+from .models import Downloads
+from .replies import warm_from_saved
 from .searxng import SearxngManager
 from .tts import Synthesizer
 from .turn import SmartTurn
@@ -156,10 +147,12 @@ def validate_live_event(event: object) -> str | None:
             if session.get(key) is not None and not isinstance(session[key], dict):
                 return f"session.{key} doit être un objet."
         local = session.get("localive") or {}
-        if "end_on_goodbye" in local and not isinstance(local["end_on_goodbye"], bool):
-            return "session.localive.end_on_goodbye doit être un booléen."
-        if "goodbye_mode" in local and local["goodbye_mode"] not in GOODBYE_MODES:
-            return "session.localive.goodbye_mode doit valoir phrases ou d3."
+        for option in ("transcription", "end_on_goodbye", "wait_for_reply"):
+            if option in local and not isinstance(local[option], bool):
+                return f"session.localive.{option} doit être un booléen."
+        # Existing Cornelius clients can still send their former preference.
+        if "goodbye_mode" in local and local["goodbye_mode"] not in ("phrases", "d3"):
+            return "session.localive.goodbye_mode invalide."
         audio = session.get("audio") or {}
         for key in ("input", "output", "format"):
             if audio.get(key) is not None and not isinstance(audio[key], dict):
@@ -235,17 +228,6 @@ def same_origin(request: web.Request) -> bool:
     return bool(parsed.netloc) and parsed.netloc.lower() == request.host.lower()
 
 
-def lmstudio_reasoning_options(catalogue: dict) -> dict[str, list[str]]:
-    options = {}
-    for model in catalogue.get("models", []):
-        capabilities = model.get("capabilities") or {}
-        levels = (capabilities.get("reasoning") or {}).get("allowed_options") or []
-        names = [model.get("key"), *(i.get("id") for i in model.get("loaded_instances", []))]
-        for name in filter(None, names):
-            options[name] = levels
-    return options
-
-
 def _error(status: int, code: str, message: str) -> web.Response:
     return web.json_response(
         {"error": {"type": "invalid_request_error", "code": code, "message": message}},
@@ -258,19 +240,6 @@ class App:
         self.config = config
         self.open_browser = open_browser
         self.brain = Brain(config)
-        self.router_engine: Brain | None = None
-        self._router_task: asyncio.Task | None = None
-        self._router_download: asyncio.Task | None = None
-        self._router_wanted = False
-        self.alts: list[Brain] = []  # the dedicated arbiter, when enabled
-        if config.local_arbiter:
-            decision = config.decision
-            arbiter = AltBrainConfig(
-                name="arbiter", model=decision.model or config.brain.model,
-                llama_dir=decision.llama_dir, port=decision.port,
-                context=decision.context, extra_args="",
-            )  # fmt: skip
-            self.alts.append(Brain(config, arbiter, "arbiter"))
         self.services: Services | None = None
         self.ready = asyncio.Event()
         self.status = "Démarrage"
@@ -306,27 +275,20 @@ class App:
             synthesizer = Synthesizer(config)
             await asyncio.gather(
                 self.brain.start(http),
-                *(alt.start(http) for alt in self.alts),
-                self._transcriber.start(),
                 synthesizer.start(),
                 asyncio.to_thread(SileroVad.load_models),
             )
             self.tts_label = synthesizer.label
             vad = config.vad
-            if not config.routing.enabled:
-                log.info("Tri des outils désactivé dans la configuration, catalogue direct.")
             self.services = Services(
                 config=config,
                 http=http,
                 transcriber=self._transcriber,
-                chat=ChatClient(http, config.llm, lmstudio=config.brain.backend == "lmstudio"),
+                chat=ChatClient(http, config.llm, port=config.brain.port),
                 tts=synthesizer,
                 search_manager=self.searxng,
-                request_router=self.request_router,
-                hears_audio=self.brain.hears_audio,
                 turn=SmartTurn(config.path(config.turn.model), threads=config.turn.threads)
                 if config.turn.enabled else None,
-                arbiter=Arbiter(http, config) if config.decision.enabled else None,
                 echo=EchoPool(config),
                 make_segmenter=lambda: Segmenter(
                     SileroVad(),
@@ -337,19 +299,8 @@ class App:
                     max_utterance_s=vad.max_utterance_s,
                 ),
             )
-            if self.services.arbiter is not None:  # compile kernels, cache the prompts
-                await warm_up_arbiter(self.services.arbiter)
             self.status = "Prêt"
             self.ready.set()
-            if config.turn.uses_d3_goodbye:
-                self.request_router()
-            elif config.routing.enabled and not config.decision_model_installed:
-                self._ensure_router_weights()
-            if ((config.routing.enabled or config.turn.uses_d3_goodbye)
-                    and not config.decision_model_installed and self._router_download is None):
-                log.warning("Décideur absent (%s). En mode hors ligne ou avec un modèle "
-                            "personnalisé, placez le fichier à cet emplacement.",
-                            config.routing.model)
             # In the background: a conversation may start meanwhile (it then waits less).
             self._warm_task = asyncio.create_task(warm_from_saved(self.services))
             url = _http_origin(config.server.host, config.server.port)
@@ -368,92 +319,6 @@ class App:
             self.status = "Échec du démarrage"
             self._open_admin()
 
-    def _router_exited(self) -> bool:
-        process = self.router_engine.process if self.router_engine else None
-        return process is not None and process.poll() is not None
-
-    def request_router(self) -> None:
-        services = self.services
-        self._router_wanted = True
-        if services.router_starting:
-            return
-        if services.router is not None:
-            if not self._router_exited():
-                return
-            log.warning("Le processus du décideur s’est arrêté, redémarrage en arrière-plan.")
-            services.router = None
-            self.router_engine.stop()
-        if time.monotonic() < services.router_retry_at:
-            return
-        if not self.config.decision_model_installed:
-            self._ensure_router_weights()
-            return
-        services.router_starting = True
-        self._router_task = asyncio.create_task(self._start_router())
-
-    def _ensure_router_weights(self) -> None:
-        if self._router_download and not self._router_download.done():
-            return
-        config = self.config
-        offline = os.getenv("HF_HUB_OFFLINE", "").strip().upper() in {"1", "ON", "YES", "TRUE"}
-        model = config.path(config.routing.model).resolve()
-        if (config.huggingface.offline or offline
-                or model != config.path(DEFAULT_ROUTER).resolve()):
-            return
-        self._router_download = asyncio.create_task(self._fetch_router_weights())
-
-    async def _fetch_router_weights(self) -> None:
-        log.info("Téléchargement de d3-mini en arrière-plan (5,16 Go). "
-                 "Pendant le transfert, Qwen reçoit le catalogue complet.")
-        try:
-            await install.fetch_default_router(self.config.root)
-        except (OSError, install.InstallError) as exc:
-            self.services.router_retry_at = time.monotonic() + 30
-            log.warning("Téléchargement de d3-mini interrompu (%s). Un prochain tour "
-                        "pourra le reprendre après 30 s.", exc)
-            return
-        self.services.router_retry_at = 0
-        log.info("Poids de d3-mini vérifiés.")
-        if self._router_wanted:
-            self.request_router()
-
-    async def _start_router(self) -> None:
-        """Load optional decision weights after the voice engines have their resources."""
-        config = self.config
-        layers = config.routing.gpu_layers
-        runtime = config.path(config.routing.llama_dir or config.brain.llama_dir).resolve()
-        if layers == -1:
-            main_runtime = config.path(config.brain.llama_dir).resolve()
-            layers = config.brain.gpu_layers if runtime == main_runtime else 99
-        extra = "-b 2048 -ub 2048 -fa auto -ctk f16 -ctv f16"
-        if (layers > 0 and runtime == config.path(VULKAN_RUNTIME).resolve()
-                and not os.getenv("LLAMA_ARG_DEVICE")):
-            # Without an explicit device, llama.cpp can silently accept -ngl on a CPU-only host.
-            extra += " --device Vulkan0"
-        spec = AltBrainConfig(name="tool-router", model=config.routing.model,
-                              llama_dir=config.routing.llama_dir,
-                              gpu_layers=layers,
-                              port=config.routing.port, context=4096,
-                              extra_args=extra)
-        self.router_engine = Brain(config, spec, "tool-router")
-        router = ToolRouter(self._http, config.routing)
-        try:
-            await self.router_engine.start(self._http, reuse=False)
-            async with asyncio.timeout(config.brain.startup_timeout):
-                await router.verify()
-        except (aiohttp.ClientError, OSError, RuntimeError, ValueError, KeyError, TypeError) as exc:
-            self.router_engine.stop()
-            self.services.router_retry_at = time.monotonic() + 30
-            log.warning("Décideur indisponible, catalogue complet et conversation ouverte (%r). "
-                        "Nouvel essai possible dans 30 s.", exc)
-            return
-        finally:
-            self.services.router_starting = False
-        self.services.router_retry_at = 0
-        self.services.router = router
-        log.info("Décideur prêt : %s (décision SystemOne vérifiée)",
-                 Path(config.routing.model).name)
-
     async def on_cleanup(self, _app: web.Application) -> None:
         for link in list(self.rtc.values()):
             await link.close("server_shutdown")
@@ -463,8 +328,7 @@ class App:
             self._boot.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await self._boot
-        tasks = [task for task in (self.searxng.startup_task, self._warm_task,
-                                   self._router_download, self._router_task)
+        tasks = [task for task in (self.searxng.startup_task, self._warm_task)
                  if task and not task.done()]
         for task in tasks:
             task.cancel()
@@ -472,10 +336,6 @@ class App:
         if self._transcriber:
             await self._transcriber.aclose()
         self.brain.stop()
-        if self.router_engine:
-            self.router_engine.stop()
-        for alt in self.alts:
-            alt.stop()
         if self._http:
             await self._http.close()
 
@@ -521,27 +381,18 @@ class App:
         return web.Response(text=page.replace("{{version}}", f"{__version__}-{stamp}"),
                             content_type="text/html", headers={"Cache-Control": "no-cache"})
 
+    def _check_brain(self) -> None:
+        process = self.brain.process
+        if self.ready.is_set() and process is not None and process.poll() is not None:
+            self.ready.clear()
+            self.status = "Moteur arrêté"
+            self.failure = (f"Le moteur vocal s’est arrêté (code {process.returncode}). "
+                            "Consultez le journal et redémarrez Localive.")
+            log.error(self.failure)
+
     async def health(self, _request: web.Request) -> web.Response:
-        services = self.services
-        download_pct = None
-        if services and services.router and not self._router_exited():
-            router_state = "ready"
-        elif self._router_download and not self._router_download.done():
-            router_state = "downloading"
-            model = self.config.path(DEFAULT_ROUTER)
-            download_pct = 100 if model.is_file() else 0
-            with contextlib.suppress(OSError):
-                size = model.with_suffix(".gguf.part").stat().st_size
-                download_pct = min(100, size * 100 // install.ROUTER_SIZE)
-        elif self._router_download and not self.config.decision_model_installed:
-            router_state = "download_failed"
-        elif self._router_task is not None:
-            router_state = "unavailable" if self._router_task.done() else "loading"
-        elif self.config.decision_model_installed:
-            router_state = "idle"
-        else:
-            router_state = "missing"
-        tool_router_state = router_state if self.config.routing.enabled else "off"
+        self._check_brain()
+        profile = self.config.brain.realtime_profile
         return web.json_response(
             {
                 "ready": self.ready.is_set() and not self.restart_requested,
@@ -550,7 +401,8 @@ class App:
                 "error": self.failure,
                 "error_kind": self.failure_kind or None,
                 "sessions": len(self.sessions),
-                "asr": services.transcriber.label if services else None,
+                "asr": self._transcriber.label
+                if self._transcriber and self._transcriber.loaded else None,
                 "tts": self.tts_label or None,
                 "voices": {
                     "female": self.config.voice.female,
@@ -558,17 +410,9 @@ class App:
                     "default": self.config.voice.default,
                 },  # fmt: skip
                 "brain": self.config.llm.model,
-                "decision_model_state": router_state,
-                "decision_model_download_pct": download_pct,
-                "tool_router": tool_router_state == "ready",
-                "tool_router_state": tool_router_state,
-                "tool_router_file": (Path(self.config.routing.model).name
-                                     if tool_router_state == "ready" else None),
-                "brains": list(self.config.brains()),
-                "brain_file": (Path(self.config.brain.model).name
-                               if self.config.brain.backend == "localive"
-                               else f"{self.config.llm.upstream_model or '?'} "
-                                    f"({self.config.brain.backend})"),
+                "brains": [self.config.llm.model],
+                "brain_file": profile.file,
+                "brain_label": profile.label,
                 "brain_hears_audio": self.brain.hears_audio,
                 "search": self.searxng.status(),
                 "protocols": {"live": {"path": LIVE_PATH, "audio_rate": 16000,
@@ -578,11 +422,11 @@ class App:
 
     def _track_restart(self, keys: list[str], result: dict) -> None:
         """A key set back to the value running now no longer waits for a restart."""
+        if "turn.wait_for_reply" in result["applied"]:
+            for session in self.sessions:
+                session.sync_microphone()
         self.restart_pending.difference_update(keys)
         self.restart_pending.update(result["restart_required"])
-        # Switching providers can implicitly remove a key saved for the next start.
-        if self.config.file_values.get("llm", {}).get("api_key", "") == self.config.llm.api_key:
-            self.restart_pending.discard("llm.api_key")
 
     async def get_settings(self, _request: web.Request) -> web.Response:
         return web.json_response({**settings.schema(self.config, self.restart_pending),
@@ -594,6 +438,8 @@ class App:
             keys = body.get("keys") if isinstance(body, dict) else None
             if not isinstance(keys, list) or not all(isinstance(k, str) for k in keys):
                 raise ValueError("Liste de réglages attendue.")
+            if not settings.ADMIN_KEYS.issuperset(keys):
+                raise ValueError("Réglage absent de l’administration Realtime1.")
             result = settings.reset(self.config, keys)
         except (ValueError, json.JSONDecodeError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
@@ -625,11 +471,15 @@ class App:
                 "id": session.id, "voice": session.voice, "brain": session.brain,
                 "transport": "webrtc" if session.id in self.rtc else "websocket",
                 "since": round(session.created), "state": session.state,
+                "microphone": session.microphone, "wait_for_reply": session.wait_for_reply,
+                "transcription": session.transcription.state,
+                "last_audio_latency_ms": session.last_audio_latency_ms,
             })  # fmt: skip
         health = await self.health(_request)
         return web.json_response({
             **json.loads(health.body), "version": __version__,
             "uptime_s": round(time.time() - self.started_at), "sessions": sessions,
+            "wait_for_reply": self.config.turn.wait_for_reply,
             "config_file": str(self.config.file) if self.config.file else None,
             "restart_pending": sorted(self.restart_pending),
             "connection": await asyncio.to_thread(self.connection),
@@ -660,79 +510,17 @@ class App:
         return web.json_response({"models": self.downloads.listing()})
 
     async def download_model(self, request: web.Request) -> web.Response:
-        """Download a reasoning model of the catalogue (page Cerveau)."""
+        """Download a complete Realtime1 profile."""
         try:
             body = await request.json()
             if not isinstance(body, dict):
                 raise ValueError("Objet JSON attendu.")
-            self.downloads.start(str(body.get("id") or ""), repo=str(body.get("repo") or ""),
-                                 file=str(body.get("file") or ""))  # fmt: skip
+            self.downloads.start(str(body.get("id") or ""))
         except (ValueError, json.JSONDecodeError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
         except RuntimeError as exc:
             return web.json_response({"error": str(exc)}, status=409)
         return web.json_response({"models": self.downloads.listing()})
-
-    async def model_files(self, request: web.Request) -> web.Response:
-        """GGUF files of a Hugging Face repository, to add a model outside the catalogue."""
-        try:
-            body = await request.json()
-            repo = str(body.get("repo") or "") if isinstance(body, dict) else ""
-            files = await asyncio.to_thread(repo_files, repo)
-        except (ValueError, json.JSONDecodeError) as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        return web.json_response({"repo": repo.strip(), "files": files})
-
-    async def external_models(self, request: web.Request) -> web.Response:
-        """Models offered by an Ollama / LM Studio server (page Cerveau, before saving)."""
-        names = {"ollama": "Ollama", "lmstudio": "LM Studio", "openai": "Le serveur"}
-        try:
-            body = await request.json()
-            backend = str(body.get("backend") or "")
-            url = settings.external_model_url(backend, str(body.get("url") or ""))
-        except (ValueError, AttributeError, json.JSONDecodeError) as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        brain = self.config.brain
-        configured_url = (brain.external_url or BRAIN_SERVERS.get(brain.backend, "")).rstrip("/")
-        key = self.config.llm.api_key if (backend, url) == (brain.backend, configured_url) else ""
-        # A new address and key may already be saved for the next restart: the settings page
-        # should be able to list its models before making it the live provider.
-        saved = self.config.file_values.get("brain", {})
-        saved_backend = saved.get("backend", "localive")
-        saved_url = saved.get("external_url") or BRAIN_SERVERS.get(saved_backend, "")
-        if (backend, url) == (saved_backend, saved_url.rstrip("/")):
-            key = self.config.file_values.get("llm", {}).get("api_key", "")
-        headers = {"Authorization": f"Bearer {key}"} if key else {}
-        reasoning = {}
-        try:
-            async with aiohttp.ClientSession() as http, http.get(
-                url + "/models", headers=headers, allow_redirects=False,
-                timeout=aiohttp.ClientTimeout(total=20),
-            ) as response:
-                if response.status != 200:
-                    return web.json_response({"url": url, "models": [], "error":
-                        f"{names[backend]} a répondu HTTP {response.status} sur {url}."})
-                data = await response.json(content_type=None)
-                if backend == "lmstudio" and url.endswith("/v1"):
-                    # Older LM Studio servers expose /v1/models only.
-                    with contextlib.suppress(aiohttp.ClientError, TimeoutError, ValueError,
-                                             AttributeError, TypeError):
-                        native_url = url.removesuffix("/v1") + "/api/v1/models"
-                        async with http.get(native_url, headers=headers, allow_redirects=False,
-                                            timeout=aiohttp.ClientTimeout(total=3)) as native:
-                            if native.status == 200:
-                                catalogue = await native.json()
-                                reasoning = lmstudio_reasoning_options(catalogue)
-            models = sorted({str(m["id"]) for m in data.get("data", []) if m.get("id")})
-        except (aiohttp.ClientError, TimeoutError, ValueError, AttributeError, KeyError,
-                TypeError) as exc:  # fmt: skip
-            if isinstance(exc, TimeoutError):
-                error = f"{names[backend]} n'a pas répondu en 20 s sur {url} : réessayez."
-            else:
-                hint = "" if backend == "openai" else " : lancez-le et activez son serveur"
-                error = f"{names[backend]} ne répond pas sur {url}{hint} ({exc})."
-            return web.json_response({"url": url, "models": [], "error": error})
-        return web.json_response({"url": url, "models": models, "reasoning": reasoning})
 
     async def retry_search(self, _request: web.Request) -> web.Response:
         self.searxng.start(self._http, retry=True)
@@ -742,6 +530,9 @@ class App:
         """Stop gracefully; the launch scripts (or systemd) start Localive again."""
         if self.restart_requested:
             return web.json_response({"restarting": True})
+        if self.downloads.busy():
+            return web.json_response(
+                {"error": "Attendez la fin du téléchargement avant de redémarrer."}, status=409)
         if self.sessions or self._negotiating_webrtc:
             return web.json_response(
                 {"error": "Une conversation est en cours : réessayez une fois terminée."},
@@ -760,6 +551,8 @@ class App:
             changes = await request.json()
             if not isinstance(changes, dict):
                 raise ValueError("Objet JSON attendu.")
+            if not settings.ADMIN_KEYS.issuperset(changes):
+                raise ValueError("Réglage absent de l’administration Realtime1.")
             result = settings.apply(self.config, changes)
         except (ValueError, json.JSONDecodeError) as exc:
             return web.json_response({"error": str(exc)}, status=400)
@@ -775,11 +568,13 @@ class App:
         now = int(time.time())
         data = [
             {"id": m, "object": "model", "created": now, "owned_by": "localive"}
-            for m in ("gpt-live-1", *self.config.brains())  # Live model + delegation brains
+            for m in ("gpt-live-1", self.config.llm.model)
         ]
         return web.json_response({"object": "list", "data": data})
 
     async def model(self, request: web.Request) -> web.Response:
+        if request.match_info["model"] not in ("gpt-live-1", self.config.llm.model):
+            return _error(404, "model_not_found", "Modèle inconnu.")
         return web.json_response(
             {"id": request.match_info["model"], "object": "model", "owned_by": "localive"}
         )
@@ -795,7 +590,8 @@ class App:
 
     async def _wait_ready(self) -> str | None:
         """Cornelius waits ~5 s for session.started: fail fast and clearly."""
-        if not self.ready.is_set() and not self.restart_requested:
+        self._check_brain()
+        if not self.ready.is_set() and not self.restart_requested and not self.failure:
             with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self.ready.wait(), timeout=3)
         if self.restart_requested:
@@ -937,9 +733,7 @@ class App:
         app.router.add_post("/api/hf/check", self.check_hf)
         app.router.add_post("/api/restart", self.restart)
         app.router.add_get("/api/models", self.list_models)
-        app.router.add_post("/api/brain/models", self.external_models)
         app.router.add_post("/api/models/download", self.download_model)
-        app.router.add_post("/api/models/files", self.model_files)
         app.router.add_get("/v1/models", self.models)
         app.router.add_get("/v1/models/{model}", self.model)
         for path in (LIVE_PATH, LIVE_ALIAS):
