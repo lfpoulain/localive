@@ -10,6 +10,8 @@
 
 Localive reçoit la voix en WebSocket ou WebRTC. Parakeet transcrit la demande, Qwen utilise les outils de votre application et Phonon répond en français. Vous pouvez interrompre la réponse en parlant. Avec un grand catalogue, d3-mini sélectionne les outils utiles à chaque tour.
 
+**Écoute directe de la voix (nouveau).** Avec Realtime1-Mini-Thinker de Fish Audio, le cerveau entend directement votre phrase au lieu de lire sa transcription. Nous en publions des versions françaises allégées, de 10,3 et 7,5 Go, sur [Hugging Face](https://huggingface.co/lfpoulain/Realtime1-Mini-Thinker-FR-GGUF), à télécharger d’un clic depuis la page Cerveau. [Comment ça marche](docs/fonctionnement.md#écoute-directe-de-la-voix).
+
 ## 🚀 Démarrer
 
 Prévoyez environ 9 Go pour les modèles. Sous Windows, installez `uv` avec `winget install --id=astral-sh.uv -e`, puis rouvrez PowerShell.

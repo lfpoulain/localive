@@ -23,6 +23,41 @@ Client vocal (Cornelius ou votre application) ──WebRTC / WebSocket──▶ 
   phrase se décide alors sur les mots, après 700 ms de pause (réglage « Pause de fin quand vous lui
   coupez la parole »).
 
+## Écoute directe de la voix
+
+Avec un modèle qui comprend l’audio, comme **Realtime1-Mini-Thinker** de Fish Audio, le cerveau
+entend la phrase au lieu de lire sa transcription.
+
+- **Quand c’est actif** : le réglage « Écoute directe de la voix » (`brain.audio_input`, page
+  Cerveau) est sur Automatique et un encodeur audio (fichier `mmproj-*.gguf`) se trouve dans le
+  dossier du modèle choisi. La page d’accueil affiche alors « Écoute directe de la voix ».
+- **Ce qui part en audio** : seulement la demande en cours. Parakeet transcrit toujours, en
+  parallèle, pour Cornelius (texte affiché et mémorisé), le tri des outils, le décideur et
+  l’historique de la conversation, qui reste en texte. Une demande fusionnée ou corrigée pendant
+  une réponse part en texte, car l’audio ne correspond plus à la demande.
+- **L’audio seul, sans la transcription à côté** : avec les deux, Realtime1-Mini-Thinker affichait
+  des cartes pour un simple calcul et déformait davantage les mots.
+- **Réponse anticipée** : la requête au cerveau part dès la vérification de fin de phrase, en même
+  temps que Parakeet et Smart Turn, sur le même audio. Elle n’est gardée que si la requête normale
+  lui est strictement identique ; sinon elle est annulée (phrase qui continue, remerciement, nom
+  d’appareil à préciser, tri des outils actif). Elle fait gagner environ 0,2 s quand Smart Turn
+  conclut dès la première pause.
+- **Le moteur** : l’encodeur audio demande llama.cpp b13331, de la même variante que le cerveau
+  (Vulkan, CUDA, processeur). Il est téléchargé avec le modèle. Sans lui, le cerveau démarre
+  quand même et lit la transcription, avec un message dans le journal. Au tout premier lancement,
+  Vulkan compile ses programmes pour la carte graphique (environ 18 s une seule fois).
+- **Les modèles** : la famille Fish Audio du catalogue propose les versions françaises allégées
+  des Frères Poulain, [lfpoulain/Realtime1-Mini-Thinker-FR-GGUF](https://huggingface.co/lfpoulain/Realtime1-Mini-Thinker-FR-GGUF)
+  (E192 conseillée, 10,3 Go ; Light E128, 7,5 Go, plus faible en calcul), et la version de
+  référence de ggml-org (Q4_K_M, 20,6 Go). Elles sont sous la licence Fish Audio Community License
+  1.1.
+- **Les autres modèles restent** : Silero, Smart Turn, Parakeet et Phonon tournent comme avant. Le
+  décideur des interruptions garde par défaut son propre Qwen3-4B (environ 3 Go de mémoire vidéo).
+  Pour libérer cette place, désactivez « Serveur dédié au décideur » (il utilise alors le
+  cerveau ; non mesuré) ou passez en mode classique.
+- **Réglage conseillé** : une créativité de 0,6 (page Cerveau). C’est la valeur que conseille Fish
+  Audio ; à 0,8, Realtime1-Mini-Thinker oubliait plus souvent d’appeler ses outils.
+
 ## Interruptions
 
 Quand on parle pendant que Cornelius parle, sa voix baisse aussitôt (40 %, puis 12 % une fois

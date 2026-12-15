@@ -31,7 +31,9 @@ class VoiceConfig:
     wait_notice: bool = False
     # OpenAI Live voice names (sent by Cornelius) spoken with the male voice; others: female.
     male_names: list[str] = field(
-        default_factory=lambda: ["ash", "ballad", "cedar", "echo", "verse", "onyx", "fable", "sillage"]
+        default_factory=lambda: [
+            "ash", "ballad", "cedar", "echo", "verse", "onyx", "fable", "sillage",
+        ]
     )
     model: str = "hf://gradium/phonon-40m-fr"  # Phonon checkpoint (gated: accept its terms)
     threads: int = 4  # Phonon CPU threads; more is slower (measured on an i9-13900K)
