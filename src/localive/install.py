@@ -27,10 +27,9 @@ from pathlib import Path
 
 from . import children
 from .catalog import BY_ID, CATALOG, DEFAULT_ID
-from .config import DEFAULT_ROUTER, LLAMA_TAG, Config, load_config
+from .config import AUDIO_LLAMA_TAG, DEFAULT_ROUTER, LLAMA_TAG, Config, load_config
 from .settings import apply, to_toml
 
-_RELEASE = f"https://github.com/ggml-org/llama.cpp/releases/download/{LLAMA_TAG}/"
 # (platform, backend) -> (asset, size, sha256), from the GitHub release of LLAMA_TAG.
 LLAMA = {
     ("win32", "cpu"): ("llama-b11960-bin-win-cpu-x64.zip", 24407745,
@@ -44,6 +43,20 @@ LLAMA = {
     ("linux", "cpu"): ("llama-b11960-bin-ubuntu-x64.tar.gz", 22686210,
                        "31cc3a6bc638ac6c48dc4b1b74888f1eaadf3d14227c1e5f67daf9a49541d97a"),
 }  # fmt: skip
+# The newer llama.cpp for a brain that hears audio (Realtime1-Mini-Thinker), same variants.
+LLAMA_AUDIO = {
+    ("win32", "cpu"): ("llama-b13331-bin-win-cpu-x64.zip", 27313830,
+                       "0bd6766ed70482cdc66a5cf51353df63129fdf85d85e963289ad05fcf413ff2f"),
+    ("win32", "vulkan"): ("llama-b13331-bin-win-vulkan-x64.zip", 30545125,
+                          "b57f05cb6a60f286764aeb308232b0afa639eac00a1d446a2bc3c8c9b5af49d7"),
+    ("linux", "vulkan"): ("llama-b13331-bin-ubuntu-vulkan-x64.tar.gz", 28835513,
+                          "e57c35533160f5f231a4b4041a66e1f2b9a15c26fd78a3eedff205256502e461"),
+    ("linux", "cuda"): ("llama-b13331-bin-ubuntu-cuda-12.8-x64.tar.gz", 241604242,
+                        "20c36da2674237cb4e5ab10b8a8310f2842c9e89cb683a024128003b5a0e2db9"),
+    ("linux", "cpu"): ("llama-b13331-bin-ubuntu-x64.tar.gz", 24352138,
+                       "08fc96b1721f3ab3126757ed58be1ffee2761411e1b2e439040fad1b5098e3cf"),
+}  # fmt: skip
+RUNTIMES = {LLAMA_TAG: LLAMA, AUDIO_LLAMA_TAG: LLAMA_AUDIO}
 _DEFAULT = BY_ID[DEFAULT_ID]
 BRAIN = (_DEFAULT.repo, _DEFAULT.file, _DEFAULT.folder)
 # Other reasoning models, offered in the admin's dropdown once downloaded (--models).
@@ -170,12 +183,21 @@ def install_llama(config: Config, backend: str, device: str = "cpu") -> str:
         raise InstallError(f"llama.cpp {backend} n'est pas proposé ici ({sys.platform}).")
     if key[0] == "linux" and platform.machine() not in ("x86_64", "AMD64"):
         raise InstallError("Linux x86-64 seulement pour l'instant.")
-    asset, size, digest = LLAMA[key]
-    target = config.path(f".runtime/llama/{LLAMA_TAG}-{backend}")
+    return _unpack_llama(config, LLAMA_TAG, backend)
+
+
+def _unpack_llama(config: Config, tag: str, backend: str, progress=None) -> str:
+    """Download and unpack llama.cpp ``tag`` (``backend`` variant) under .runtime/llama."""
+    system = "win32" if sys.platform == "win32" else "linux"
+    asset, size, digest = RUNTIMES[tag][(system, backend)]
+    target = config.path(f".runtime/llama/{tag}-{backend}")
     if _llama_server(target):
-        say(f"  ok  llama.cpp {LLAMA_TAG} ({backend})")
+        say(f"  ok  llama.cpp {tag} ({backend})")
         return str(target.relative_to(config.root)).replace("\\", "/")
-    archive = download(_RELEASE + asset, config.path(f".runtime/downloads/{asset}"), size, digest)
+    url = f"https://github.com/ggml-org/llama.cpp/releases/download/{tag}/{asset}"
+    path = config.path(f".runtime/downloads/{asset}")
+    archive = (download(url, path, size, digest) if progress is None
+               else download(url, path, size, digest, progress))
     staging = target.with_name(target.name + ".tmp")
     shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True)
@@ -196,6 +218,24 @@ def install_llama(config: Config, backend: str, device: str = "cpu") -> str:
             if binary.is_file() and not binary.suffix:
                 binary.chmod(0o755)
     return str(target.relative_to(config.root)).replace("\\", "/")
+
+
+def install_runtime(config: Config, tag: str, progress=None) -> str | None:
+    """The llama.cpp ``tag`` matching the brain's current variant (vulkan, cpu, cuda), for a
+    model that needs it. A llama.cpp folder chosen by hand is left alone (returns None)."""
+    system = "win32" if sys.platform == "win32" else "linux"
+    current = Path(config.brain.llama_dir).name
+    if not current.startswith(LLAMA_TAG + "-"):
+        say(f"  --  llama.cpp choisi à la main ({config.brain.llama_dir}) : à mettre à jour vers "
+            f"{tag} vous-même pour l'écoute directe")
+        return None
+    variant = current.removeprefix(LLAMA_TAG + "-")
+    if _llama_server(config.path(f".runtime/llama/{tag}-{variant}")):
+        return f".runtime/llama/{tag}-{variant}"
+    if (system, variant) not in RUNTIMES[tag]:
+        raise InstallError(f"llama.cpp {tag} ({variant}) n'est pas proposé pour {sys.platform} : "
+                           f"téléchargez-le dans .runtime/llama/{tag}-{variant}.")
+    return _unpack_llama(config, tag, variant, progress)
 
 
 def download_default_router(path: Path) -> None:
@@ -370,9 +410,12 @@ def main() -> None:
                     apply(saved, {"routing.enabled": True})
                     say("  Tri des outils activé pour le prochain démarrage de Localive.")
         for key in args.models:
-            repo, name, folder = EXTRA_BRAINS[key]
-            say(f"{name.removesuffix('.gguf')} (modèle de raisonnement au choix)")
-            hub_file(repo, name, config.path(folder))
+            model = BY_ID[key]
+            say(f"{model.file.removesuffix('.gguf')} (modèle de raisonnement au choix)")
+            for name in (model.file, *model.extras):  # the model, then its audio encoder
+                hub_file(model.repo, name, config.path(model.folder))
+            if model.runtime:  # the llama.cpp able to run it
+                install_runtime(config, model.runtime)
         say("Smart Turn v3.2 (fin de tour)")
         repo, name, folder = SMART_TURN
         hub_file(repo, name, config.path(folder))

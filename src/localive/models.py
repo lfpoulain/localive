@@ -92,7 +92,7 @@ class Downloads:
         return {
             "id": model.id, "family": model.family, "label": model.label,
             "size_gb": model.size_gb, "note": model.note, "path": model.path,
-            "installed": self.config.path(model.path).is_file(),
+            "installed": all(self.config.path(p).is_file() for p in model.paths),
             "selected": model.path == current,
             **self.progress.get(model.id, {"state": "idle"}),
         }  # fmt: skip
@@ -125,8 +125,15 @@ class Downloads:
 
         log.info("Téléchargement du modèle %s (%s)", model.label, model.file)
         try:
-            await asyncio.to_thread(install.hub_file, model.repo, model.file,
-                                    self.config.path(model.folder), advance)  # fmt: skip
+            for file in (model.file, *model.extras):  # the model, then its audio encoder
+                status.update(state="downloading", done=0, total=0, file=file)
+                await asyncio.to_thread(install.hub_file, model.repo, file,
+                                        self.config.path(model.folder), advance)  # fmt: skip
+            if model.runtime:  # the llama.cpp able to run it, of the brain's variant
+                runtime = f"llama.cpp {model.runtime}"
+                status.update(state="downloading", done=0, total=0, file=runtime)
+                await asyncio.to_thread(install.install_runtime, self.config, model.runtime,
+                                        advance)  # fmt: skip
         except Exception as exc:  # noqa: BLE001 - shown on the page, the user can retry
             log.warning("Téléchargement de %s échoué : %s", model.label, exc)
             status.update(state="error", error=str(exc))

@@ -20,19 +20,57 @@ class Model:
     repo: str
     file: str
     folder: str
+    extras: tuple[str, ...] = ()  # other files of the same repository, next to the model
+    runtime: str = ""  # a newer llama.cpp tag the model needs (AUDIO_LLAMA_TAG), or ""
 
     @property
     def path(self) -> str:
         return f"{self.folder}/{self.file}"
 
+    @property
+    def paths(self) -> tuple[str, ...]:
+        return (self.path, *(f"{self.folder}/{extra}" for extra in self.extras))
+
 
 def _m(id_: str, family: str, label: str, size_gb: float, note: str, repo: str, file: str,
-       folder: str = "") -> Model:  # fmt: skip
+       folder: str = "", extras: tuple[str, ...] = (), runtime: str = "") -> Model:  # fmt: skip
     return Model(id_, family, label, size_gb, note, repo, file,
-                 folder or "models/" + repo.split("/")[1].removesuffix("-GGUF"))  # fmt: skip
+                 folder or "models/" + repo.split("/")[1].removesuffix("-GGUF"),
+                 extras, runtime)  # fmt: skip
 
 
-FAMILIES = ("Qwen", "Gemma", "Mistral", "OpenAI", "Liquid (LFM)", "MiniCPM")
+FAMILIES = ("Qwen", "Gemma", "Mistral", "OpenAI", "Liquid (LFM)", "MiniCPM", "Fish Audio")
+
+# Hear the voice themselves (no transcript in between): with the audio encoder (mmproj) next to
+# them, Localive sends them the user's audio. One folder for all, so they share the encoder.
+# Fish Audio Community License 1.1 (free for personal use or under USD 500k of revenue).
+REALTIME1_FOLDER = "models/Realtime1-Mini-Thinker"
+REALTIME1_ENCODER = "mmproj-Realtime1-Mini-Thinker-Q8_0.gguf"
+REALTIME1_LICENSE = ("Licence Fish Audio Community 1.1 : gratuite pour un usage personnel ou sous "
+                     "500 000 $ de chiffre d'affaires.")
+REALTIME1 = _m(
+    "realtime1-fr", "Fish Audio", "Realtime1-Mini-Thinker FR E192 (entend la voix)", 11.0,
+    "Conseillé : la version française des Frères Poulain, réduite à 192 experts et calibrée "
+    "en français. Écoute directement ta voix et appelle les outils de façon fiable. Environ "
+    "12,8 Go de mémoire vidéo. " + REALTIME1_LICENSE,
+    "lfpoulain/Realtime1-Mini-Thinker-FR-GGUF", "Realtime1-Mini-Thinker-FR-E192-IQ2_S.gguf",
+    REALTIME1_FOLDER, extras=(REALTIME1_ENCODER,), runtime="b13331",
+)
+REALTIME1_LIGHT = _m(
+    "realtime1-fr-light", "Fish Audio", "Realtime1-Mini-Thinker FR Light E128 (entend la voix)",
+    8.2,
+    "La plus légère (128 experts) : environ 9,6 Go de mémoire vidéo, mais plus faible en calcul "
+    "et en culture générale. " + REALTIME1_LICENSE,
+    "lfpoulain/Realtime1-Mini-Thinker-FR-GGUF", "Realtime1-Mini-Thinker-FR-Light-E128-IQ2_S.gguf",
+    REALTIME1_FOLDER, extras=(REALTIME1_ENCODER,), runtime="b13331",
+)
+REALTIME1_FULL = _m(
+    "realtime1-mini-thinker", "Fish Audio", "Realtime1-Mini-Thinker Q4_K_M (entend la voix)", 21.3,
+    "La version de référence, complète (256 experts) : environ 21 Go de mémoire vidéo. "
+    + REALTIME1_LICENSE,
+    "ggml-org/Realtime1-Mini-Thinker-GGUF", "Realtime1-Mini-Thinker-Q4_K_M.gguf",
+    REALTIME1_FOLDER, extras=(REALTIME1_ENCODER,), runtime="b13331",
+)
 
 QWEN_4B_MTP = _m(
     "qwen3.5-4b-mtp", "Qwen", "Qwen3.5-4B MTP (UD-Q4_K_XL)", 3.0,
@@ -109,6 +147,10 @@ CATALOG: tuple[Model, ...] = (
        "openbmb/MiniCPM5-1B-GGUF", "MiniCPM5-1B-Q4_K_M.gguf", "models/MiniCPM5-1B"),
     _m("minicpm5-2b", "MiniCPM", "MiniCPM5-2B", 1.6, "Petit et rapide, moins fiable.",
        "openbmb/MiniCPM5-2B-GGUF", "MiniCPM5-2B-Q4_K_M.gguf", "models/MiniCPM5-2B"),
+    # Fish Audio
+    REALTIME1,
+    REALTIME1_LIGHT,
+    REALTIME1_FULL,
 )  # fmt: skip
 BY_ID = {m.id: m for m in CATALOG}
 DEFAULT_ID = "qwen3-4b"

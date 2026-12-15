@@ -323,6 +323,7 @@ class App:
                 tts=synthesizer,
                 search_manager=self.searxng,
                 request_router=self.request_router,
+                hears_audio=self.brain.hears_audio,
                 turn=SmartTurn(config.path(config.turn.model), threads=config.turn.threads)
                 if config.turn.enabled else None,
                 arbiter=Arbiter(http, config) if config.decision.enabled else None,
@@ -568,6 +569,7 @@ class App:
                                if self.config.brain.backend == "localive"
                                else f"{self.config.llm.upstream_model or '?'} "
                                     f"({self.config.brain.backend})"),
+                "brain_hears_audio": self.brain.hears_audio,
                 "search": self.searxng.status(),
                 "protocols": {"live": {"path": LIVE_PATH, "audio_rate": 16000,
                                        "transports": ["websocket", "webrtc"]}},

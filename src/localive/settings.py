@@ -19,6 +19,8 @@ from urllib.parse import urlsplit
 
 from .catalog import QWEN_4B_MTP
 from .config import (
+    AUDIO_INPUT,
+    AUDIO_LLAMA_TAG,
     BRAIN_SERVERS,
     GOODBYE_MODES,
     LMSTUDIO_REASONING,
@@ -206,6 +208,13 @@ SECTIONS: tuple[Section, ...] = (
                 "plus juste et le plus rapide dans nos mesures ; un modèle plus gros demande plus "
                 "de mémoire vidéo. Le décideur garde Qwen3-4B (page Interruptions).",
                 restart=True, dynamic="gguf", only="brain.backend=localive"),
+        Setting("brain.audio_input", "Écoute directe de la voix",
+                "Automatique : si le modèle choisi a un encodeur audio dans son dossier (fichier "
+                "mmproj, comme Realtime1-Mini-Thinker de Fish Audio), le cerveau entend ta voix "
+                "au lieu de lire sa transcription ; Parakeet transcrit toujours pour Cornelius. "
+                "Il faut alors llama.cpp " + AUDIO_LLAMA_TAG + ", téléchargé avec le modèle. "
+                "Désactivée : le cerveau lit toujours la transcription.",
+                AUDIO_INPUT, restart=True, only="brain.backend=localive"),
         Setting("brain.reasoning_level", "Niveau de réflexion",
                 "Avec Qwen3.5, réfléchir davantage peut retarder le premier son. "
                 "Le modèle par défaut Qwen3-4B-Instruct-2507 répond directement.",
@@ -349,7 +358,9 @@ def gguf_models(config: Config) -> list[str]:
     found = []
     for path in folder.rglob("*.gguf") if folder.is_dir() else []:
         relative = path.relative_to(folder)
-        if (relative.parts[0] == "hf" or "mmproj" in path.name.lower()
+        name = path.name.lower()
+        # Not models: audio or vision encoders, MTP heads, quantization importance matrices.
+        if (relative.parts[0] == "hf" or "mmproj" in name or name.startswith(("mtp-", "imatrix"))
                 or _routing_weights(path, config)):
             continue
         found.append("models/" + relative.as_posix())
@@ -362,6 +373,8 @@ def choices_for(setting: Setting, config: Config) -> tuple[list[str], dict[str, 
         return list(setting.choices), {"auto": "Réglage du modèle", "off": "Désactivé",
                                        "on": "Activé", "low": "Faible", "medium": "Moyen",
                                        "high": "Élevé"}
+    if setting.key == "brain.audio_input":
+        return list(setting.choices), {"auto": "Automatique", "off": "Désactivée"}
     if setting.key == "brain.reasoning_level":
         labels = {"off": "Désactivé", "low": "Faible", "medium": "Moyen", "high": "Élevé"}
         return list(setting.choices), {

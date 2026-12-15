@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import base64
+import io
+import wave
 from math import gcd
 
 import numpy as np
@@ -19,6 +21,17 @@ def float_to_pcm16(samples: np.ndarray) -> bytes:
 
 def b64encode(data: bytes) -> str:
     return base64.b64encode(data).decode("ascii")
+
+
+def wav_base64(samples: np.ndarray, rate: int = 16000) -> str:
+    """Mono float samples as a base64 WAV file (16-bit PCM), the ``input_audio`` format."""
+    buffer = io.BytesIO()
+    with wave.open(buffer, "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(float_to_pcm16(samples))
+    return b64encode(buffer.getvalue())
 
 
 def b64decode(text: str) -> bytes:

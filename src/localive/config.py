@@ -103,6 +103,10 @@ DEFAULT_BRAIN = "models/Qwen3-4B-Instruct-2507/Qwen3-4B-Instruct-2507-Q4_K_M.ggu
 DEFAULT_ROUTER = "models/decision/vllm-d3-mini-Q8_0.gguf"
 LLAMA_TAG = "b11960"
 VULKAN_RUNTIME = f".runtime/llama/{LLAMA_TAG}-vulkan"
+# A brain that hears audio itself (Fish Audio Realtime1-Mini-Thinker) needs a newer llama.cpp:
+# its audio encoder arrived in b13298. The same variant (vulkan, cpu…) is used at this tag.
+AUDIO_LLAMA_TAG = "b13331"
+AUDIO_INPUT = ("auto", "off")
 
 
 @dataclass
@@ -198,6 +202,9 @@ class BrainConfig:
     llama_dir: str = VULKAN_RUNTIME
     model: str = DEFAULT_BRAIN
     reasoning_level: str = "off"
+    # auto: when an audio encoder (mmproj-*.gguf) sits next to the model, the brain hears the
+    # user's voice instead of its transcript (Parakeet still transcribes for Cornelius).
+    audio_input: str = "auto"
     port: int = 8081
     context: int = 24576  # Cornelius sends long instructions and ~20 tool schemas
     gpu_layers: int = 99
@@ -307,6 +314,8 @@ class Config:
             raise ValueError("search.engine must be 'searxng' or 'off'")
         if self.brain.backend not in {"localive", *BRAIN_SERVERS}:
             raise ValueError("brain.backend must be localive, ollama, lmstudio or openai")
+        if self.brain.audio_input not in AUDIO_INPUT:
+            raise ValueError("brain.audio_input doit valoir auto ou off.")
         if self.brain.reasoning_level not in REASONING_BUDGETS:
             raise ValueError("brain.reasoning_level doit valoir off, low, medium ou high.")
         if self.llm.lmstudio_reasoning not in LMSTUDIO_REASONING:

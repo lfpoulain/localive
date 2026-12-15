@@ -201,12 +201,24 @@ télécharger (la relancer conserve ce qui est déjà vérifié).
 | `lfm2.5-24b-a2b` | Liquid (LFM) | LFM2.5 24B-A2B | 14,5 Go |
 | `minicpm5-1b` | MiniCPM | MiniCPM5-1B | 0,7 Go |
 | `minicpm5-2b` | MiniCPM | MiniCPM5-2B | 1,6 Go |
+| `realtime1-fr` | Fish Audio | Realtime1-Mini-Thinker FR E192 (entend la voix) | 11,0 Go |
+| `realtime1-fr-light` | Fish Audio | Realtime1-Mini-Thinker FR Light E128 (entend la voix) | 8,2 Go |
+| `realtime1-mini-thinker` | Fish Audio | Realtime1-Mini-Thinker Q4_K_M (entend la voix) | 21,3 Go |
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts/setup.ps1 -Models gemma-e4b,qwen3.5-4b
 ```
 
-`all` les télécharge tous (environ 170 Go). Sous Linux : `scripts/install-linux.sh --models gemma-e4b`.
+`all` les télécharge tous (environ 190 Go).
+
+Les modèles Realtime1-Mini-Thinker écoutent directement la voix. `realtime1-fr` (conseillé) et
+`realtime1-fr-light` sont les versions françaises allégées des Frères Poulain
+([lfpoulain/Realtime1-Mini-Thinker-FR-GGUF](https://huggingface.co/lfpoulain/Realtime1-Mini-Thinker-FR-GGUF)) ;
+`realtime1-mini-thinker` est la version de référence de ggml-org. L'encodeur audio (fichier
+`mmproj`) est téléchargé dans `models/Realtime1-Mini-Thinker`, avec llama.cpp b13331, plus
+récent, qu'ils demandent. Tout autre GGUF placé dans ce dossier, à côté de l'encodeur, entend
+aussi la voix. Pensez à une créativité de 0,6 (page Cerveau), conseillée par Fish Audio. Voir « Écoute directe
+de la voix » dans [réglages](reglages.md). Sous Linux : `scripts/install-linux.sh --models gemma-e4b`.
 
 Pour la recherche web, installez Docker (`docker` utilisable sans `sudo` par votre utilisateur).
 

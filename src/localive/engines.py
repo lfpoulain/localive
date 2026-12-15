@@ -9,12 +9,13 @@ import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 import aiohttp
 
 from . import children
 from .catalog import QWEN_4B_MTP
-from .config import Config
+from .config import AUDIO_LLAMA_TAG, LLAMA_TAG, Config
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +40,43 @@ def fast_attention(extra: list[str], mode: str = "on") -> list[str]:
     return defaults
 
 
+def audio_projector(config: Config) -> Path | None:
+    """The audio encoder shipped next to the brain's model (``mmproj-*.gguf``), if it is to be
+    used: Localive's own llama.cpp, ``brain.audio_input`` not off. With several, the one whose
+    name shares the most with the model's (``mmproj-Realtime1-Mini-Thinker-Q8_0.gguf``)."""
+    brain = config.brain
+    if brain.backend != "localive" or not brain.managed or brain.audio_input == "off":
+        return None
+    model = config.path(brain.model)
+    found = sorted(model.parent.glob("mmproj*.gguf"))
+    if not found:
+        return None
+    stem = model.stem.lower()
+    return max(found, key=lambda p: (len(_common_prefix(p.stem.lower().removeprefix("mmproj-"),
+                                                        stem)), -len(p.name)))  # fmt: skip
+
+
+def _common_prefix(a: str, b: str) -> str:
+    n = 0
+    while n < min(len(a), len(b)) and a[n] == b[n]:
+        n += 1
+    return a[:n]
+
+
+def audio_runtime(llama_dir: str) -> str:
+    """The llama.cpp build of the same variant at AUDIO_LLAMA_TAG (``b11960-vulkan`` ->
+    ``b13331-vulkan``). A folder chosen by hand is kept: it is the user's to update."""
+    folder = Path(llama_dir)
+    if not folder.name.startswith(LLAMA_TAG + "-"):
+        return llama_dir
+    return (folder.parent / (AUDIO_LLAMA_TAG + folder.name[len(LLAMA_TAG):])).as_posix()
+
+
+def server_binary(config: Config, llama_dir: str) -> Path:
+    return config.path(llama_dir) / ("llama-server.exe" if sys.platform == "win32"
+                                     else "llama-server")  # fmt: skip
+
+
 class Brain:
     """One llama-server child process; its log goes to ``.runtime/logs/brain.log``."""
 
@@ -56,13 +94,25 @@ class Brain:
         self.url = f"http://127.0.0.1:{self.spec.port}"
         self.process: subprocess.Popen | None = None
         self._log_file = None
+        self.hears_audio = False  # set once the server says it accepts audio (/props)
+        self.projector = audio_projector(config) if self.main else None
+        self.llama_dir = spec.llama_dir if spec is not None else config.brain.llama_dir
+        self.llama_dir = self.llama_dir or config.brain.llama_dir
+        if self.projector is not None:
+            newer = audio_runtime(self.llama_dir)
+            if server_binary(config, newer).is_file():
+                self.llama_dir = newer
+            elif newer != self.llama_dir:
+                log.warning("Écoute directe impossible : le modèle a un encodeur audio (%s), mais "
+                            "llama.cpp %s manque dans %s. Le cerveau lira la transcription. "
+                            "Téléchargez le modèle depuis la page Cerveau (ou relancez "
+                            "l'installation) pour l'obtenir.", self.projector.name,
+                            AUDIO_LLAMA_TAG, newer)  # fmt: skip
+                self.projector = None
 
     def command(self) -> list[str]:
         spec = self.spec
-        llama_dir = spec.llama_dir or self.config.brain.llama_dir
-        binary = self.config.path(llama_dir) / (
-            "llama-server.exe" if sys.platform == "win32" else "llama-server"
-        )
+        binary = server_binary(self.config, self.llama_dir)
         model = self.config.path(spec.model)
         for required in (binary, model):
             if not required.is_file():
@@ -74,6 +124,8 @@ class Brain:
             profile_args.extend(["--spec-type", "draft-mtp"])
             if "--spec-draft-n-max" not in extra:
                 profile_args.extend(["--spec-draft-n-max", "3"])
+        if self.projector is not None and "--mmproj" not in extra:
+            profile_args.extend(["--mmproj", str(self.projector)])
         return [
             str(binary), "-m", str(model), "--host", "127.0.0.1", "--port", str(spec.port),
             "-c", str(spec.context), "-ngl", str(spec.gpu_layers), "--reasoning", "off",
@@ -100,6 +152,7 @@ class Brain:
             if not reuse:
                 raise EngineError(f"Port {self.spec.port} déjà occupé")
             log.info("%s: already running on %s, reusing it", self.name, self.url)
+            await self._probe_audio(http)
             return
         log.info("%s: starting %s", self.name, self.config.path(self.spec.model).name)
         self._spawn()
@@ -114,12 +167,31 @@ class Brain:
                 if await self.healthy(http):
                     log.info("%s: ready on %s", self.name, self.url)
                     self._log_offload()
+                    await self._probe_audio(http)
                     return
                 await asyncio.sleep(0.5)
             raise EngineError(f"{self.name} was not ready after {self.timeout:.0f} s")
         except BaseException:
             self.stop()
             raise
+
+    async def _probe_audio(self, http: aiohttp.ClientSession) -> None:
+        """Ask llama-server whether the loaded model hears audio (``/props`` modalities)."""
+        if not self.main:
+            return
+        try:
+            async with http.get(self.url + "/props", timeout=aiohttp.ClientTimeout(total=5)) as r:
+                props = await r.json(content_type=None) if r.status == 200 else {}
+        except (aiohttp.ClientError, TimeoutError, OSError, ValueError):
+            props = {}
+        modalities = props.get("modalities") if isinstance(props, dict) else None
+        self.hears_audio = bool(isinstance(modalities, dict) and modalities.get("audio"))
+        if self.hears_audio:
+            log.info("%s · écoute directe : le cerveau entend la voix (%s)", self.name,
+                     self.projector.name if self.projector else "encodeur audio")  # fmt: skip
+        elif self.projector is not None:
+            log.warning("%s · l'encodeur %s est chargé mais le serveur n'accepte pas l'audio : "
+                        "le cerveau lira la transcription.", self.name, self.projector.name)
 
     def _log_offload(self) -> None:
         """Report what this llama.cpp process actually loaded on the accelerator."""

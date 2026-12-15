@@ -2,6 +2,21 @@
 
 ## Non publié
 
+- **Écoute directe de la voix** (page Cerveau, `brain.audio_input`) : quand un encodeur audio
+  (fichier `mmproj-*.gguf`) accompagne le modèle choisi, le cerveau entend la phrase au lieu de
+  lire sa transcription ; Parakeet transcrit toujours pour Cornelius, le tri des outils et les
+  interruptions. Pensé pour **Realtime1-Mini-Thinker** de Fish Audio, ajouté au catalogue avec
+  son encodeur : les versions françaises allégées des Frères Poulain
+  (lfpoulain/Realtime1-Mini-Thinker-FR-GGUF, E192 conseillée et Light E128), et la version
+  de référence de ggml-org. Il demande
+  llama.cpp b13331 (même variante que le cerveau), téléchargé avec le modèle ; sans lui, le
+  cerveau démarre et lit la transcription. La page d’accueil indique « Écoute directe de la voix ».
+- **Réponse anticipée** (cerveau qui entend la voix) : la requête part dès la vérification de fin
+  de phrase, en même temps que Parakeet et Smart Turn, sur le même audio. Elle n’est gardée que
+  si la requête normale lui est strictement identique ; sinon (phrase qui continue, remerciement,
+  nom d’appareil à préciser, tri des outils actif) elle est annulée. Environ 0,2 s de gagnées
+  quand Smart Turn conclut dès la première pause.
+- Les têtes MTP et les matrices d’importance ne sont plus proposées comme modèles.
 - **Attendre la réponse avant de réécouter** (`turn.wait_for_reply`, ou
   `localive.wait_for_reply` par session) : le micro est ignoré de la fin de la demande
   au premier son de la réponse. Une phrase d’attente ne le rouvre pas. Un tour sans

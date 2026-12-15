@@ -36,7 +36,7 @@ import numpy as np
 
 from . import search
 from .asr import Transcriber, Transcript
-from .audio import Resampler, b64decode, b64encode, float_to_pcm16, pcm16_to_float
+from .audio import Resampler, b64decode, b64encode, float_to_pcm16, pcm16_to_float, wav_base64
 from .config import GOODBYE_MODES, Config
 from .decision import Arbiter, Decision, Situation, linking_cue
 from .echo import EchoCanceller, EchoPool
@@ -98,8 +98,19 @@ def add_note(messages: list[dict[str, Any]], note: str,
     last = messages[-1] if messages else None
     if last is not None and last["role"] == "user" and isinstance(last.get("content"), str):
         messages[-1] = {**last, "content": f"{last['content']}\n\n{text}"}
+    elif last is not None and last["role"] == "user" and isinstance(last.get("content"), list):
+        messages[-1] = {**last, "content": [*last["content"], {"type": "text", "text": text}]}
     else:
         messages.append({"role": "user", "content": text})
+
+
+def heard_message(audio: np.ndarray) -> dict[str, Any]:
+    """The user's turn as their voice, for a brain that hears audio (Realtime1-Mini-Thinker).
+
+    Audio only: measured with Realtime1-Mini-Thinker and Cornelius' prompt, adding Parakeet's
+    transcript next to it made the model show cards for a sum and garble more words."""
+    return {"role": "user", "content": [
+        {"type": "input_audio", "input_audio": {"data": wav_base64(audio, RATE), "format": "wav"}}]}
 
 
 def _ready(value: Any) -> asyncio.Future:
@@ -207,6 +218,7 @@ class Services:
     search_manager: SearxngManager | None = None
     request_router: Callable[[], None] | None = None
     router_retry_at: float = 0.0
+    hears_audio: bool = False  # the brain takes the user's voice itself (audio encoder loaded)
 
     @property
     def routed_prefix(self) -> bool:
@@ -561,6 +573,57 @@ class ResponseDelegation:
                 self.response_id = ""
 
 
+class EarlyReply:
+    """A brain request started on the user's voice before Parakeet's transcript arrives.
+
+    It streams into a queue; the reply adopts it only when its own request turns out to be
+    exactly this one (``prompt`` and ``tools``), else it is cancelled. Saves the transcription
+    time (~0.2-0.4 s) on a brain that hears audio."""
+
+    def __init__(self, audio: np.ndarray, prompt: list[dict[str, Any]],
+                 tools: list[dict[str, Any]] | None) -> None:
+        self.audio = audio
+        self.prompt = prompt
+        self.tools = tools
+        self.completion = Completion()
+        self.queue: asyncio.Queue[str | None] = asyncio.Queue()
+        self.started = time.monotonic()
+        self.task: asyncio.Task | None = None
+
+    async def run(self, chat: ChatClient, **options: Any) -> None:
+        try:
+            async for delta in chat.stream(self.prompt, self.tools, self.completion, **options):
+                self.queue.put_nowait(delta)
+        finally:
+            self.queue.put_nowait(None)
+
+    async def deltas(self):
+        while (delta := await self.queue.get()) is not None:
+            yield delta
+        if self.task is not None and self.task.done() and not self.task.cancelled():
+            self.task.result()  # re-raise an LlmError of the early request
+
+    def cancel(self) -> None:
+        if self.task is not None and not self.task.done():
+            self.task.cancel()
+
+
+def _difference(early: EarlyReply, prompt: list[dict[str, Any]],
+                tools: list[dict[str, Any]] | None) -> str:
+    """Where the reply's request departs from the early one (diagnostics)."""
+    if early.tools != tools:
+        return f"outils ({len(early.tools or [])} contre {len(tools or [])})"
+    for index, (ours, theirs) in enumerate(zip(early.prompt, prompt, strict=False)):
+        if ours != theirs:
+            def brief(message: dict[str, Any]) -> str:
+                content = message.get("content")
+                if isinstance(content, list):
+                    content = [part.get("type") for part in content]
+                return f"{message.get('role')} {str(content)[:160]!r}"
+            return f"message {index} : {brief(ours)} ≠ {brief(theirs)}"
+    return f"longueur ({len(early.prompt)} contre {len(prompt)})"
+
+
 @dataclass
 class Utterance:
     """A finished stretch of user speech waiting for transcription."""
@@ -573,6 +636,7 @@ class Utterance:
     waited_ms: float  # silence observed before the turn was closed
     unfinished: bool  # Smart Turn said the sentence was not complete
     during_reply: bool  # speech started while a reply was active
+    heard: np.ndarray | None = None  # the audio the end-of-turn check transcribed (no silence)
 
 
 class Output:
@@ -837,6 +901,10 @@ class LiveSession:
         self._synthesizing = -1  # sentence being synthesized
         self._synthesized = asyncio.Condition()
         self._spoken_recent = ""  # recent assistant text, for echo detection
+        # The last utterance (its transcript, its audio), for a brain that hears audio: used
+        # when the reply answers exactly that utterance (not a merged or corrected request).
+        self._heard: tuple[str, np.ndarray] | None = None
+        self._early: EarlyReply | None = None  # brain asked before the transcript (hears audio)
         self._current_tool = ""  # tool(s) Cornelius is running for the current reply
         # Listening while it talks.
         self._barge_check: asyncio.Task | None = None
@@ -1056,6 +1124,8 @@ class LiveSession:
             return
         self.closed = True
         current = asyncio.current_task()
+        if self._early is not None:
+            self._early.cancel()
         owned = [*self._tasks, *self._transcripts, self._reply, self._barge_check, self._turn_task]
         tasks = [t for t in owned if t is not None and t is not current]
         for task in tasks:
@@ -1149,7 +1219,8 @@ class LiveSession:
         turn = self.config.turn
         return turn.max_silence_ms if self.s.turn is not None else self.config.vad.silence_ms
 
-    async def _queue_utterance(self, event, transcript, waited_ms: float, unfinished=False) -> None:
+    async def _queue_utterance(self, event, transcript, waited_ms: float, unfinished=False,
+                               heard: np.ndarray | None = None) -> None:
         self._speech_epoch += 1
         try:
             self._utterances.put_nowait(
@@ -1162,6 +1233,7 @@ class LiveSession:
                     waited_ms=waited_ms,
                     unfinished=unfinished,
                     during_reply=event.start == self._interrupting_utterance,
+                    heard=heard,
                 )
             )
         except asyncio.QueueFull:
@@ -1182,6 +1254,9 @@ class LiveSession:
         turn = (_ready((1.0, 0.0)) if over
                 else loop.run_in_executor(None, self.s.turn, segmenter.current_audio(clean=True)))
         asr = asyncio.create_task(self.s.transcriber.transcribe(audio))
+        self._cancel_early()
+        if self._may_answer_early(over):  # a brain that hears: ask it now, on the same audio
+            self._start_early(audio, unfinished=False)
         try:
             transcript, (probability, turn_ms) = await asyncio.gather(asr, turn)
         except Exception as exc:  # noqa: BLE001 - retain the ordinary silence fallback
@@ -1207,6 +1282,8 @@ class LiveSession:
         )
         log.debug("Smart Turn p=%.2f (%.0f ms) %s: %s", probability, turn_ms,
                   "fin" if finished else "attend", transcript.text)  # fmt: skip
+        if not still_paused or not (finished and transcript.text):
+            self._cancel_early()  # the user goes on: this was not the end of the request
         if not still_paused:
             return
         if finished and transcript.text:
@@ -1220,7 +1297,7 @@ class LiveSession:
                 if voiced_ms < self.config.vad.min_speech_ms:
                     log.info("Short speech kept at semantic end (%.0f ms detected): %s",
                              voiced_ms, transcript.text)
-                await self._queue_utterance(event, transcript, waited)
+                await self._queue_utterance(event, transcript, waited, heard=audio)
         else:
             self._unfinished = (key[0], key[0] + len(audio), transcript)
 
@@ -1358,6 +1435,11 @@ class LiveSession:
             heard_at, transcript = utterance.heard_at, utterance.transcript
             waited_ms, unfinished = utterance.waited_ms, utterance.unfinished
             during_reply = utterance.during_reply
+            heard_audio = utterance.heard if utterance.heard is not None else audio
+            if self._early is None or self._early.audio is not heard_audio:
+                self._cancel_early()
+                if self._may_answer_early(during_reply):
+                    self._start_early(heard_audio, unfinished)
             if transcript is None:
                 try:
                     transcript = await self.s.transcriber.transcribe(audio)
@@ -1365,6 +1447,7 @@ class LiveSession:
                     await self.warn("asr_failed", str(exc))
                     continue
             text = transcript.text
+            self._heard = None
             if start == self._over_utterance:
                 raw_text, text = text, strip_echo_prefix(text, self._spoken_recent)
                 if raw_text != text:
@@ -1409,6 +1492,8 @@ class LiveSession:
                     "end_ms": max(start, end) * 1000 // RATE,
                 }
             )
+            if self.s.hears_audio and text == transcript.text:  # no echo prefix cut off
+                self._heard = (text, heard_audio)
             await self.on_user_text(text, unfinished=unfinished, during_reply=during_reply,
                                     timings=timings)
 
@@ -1902,6 +1987,57 @@ class LiveSession:
             ):
                 pass
 
+    def _may_answer_early(self, during_reply: bool) -> bool:
+        """Only a fresh request in a quiet session can be asked before its transcript: no
+        reply running or playing (no barge-in to judge, no echo of its own voice), and no tool
+        routing (the router reads the transcript)."""
+        busy = (self._reply is not None and not self._reply.done()) or self.output.busy
+        return (self.s.hears_audio and not self.closed and not busy and not during_reply
+                and self._cut is None and time.monotonic() >= self.output.last_audible + 1.5
+                and not (self.s.router is not None and self._route_tools))  # fmt: skip
+
+    def _start_early(self, audio: np.ndarray, unfinished: bool) -> None:
+        """The request _generate_reply would send for this voice: same history, notes and
+        tools (the full catalogue, no device-name hint: those need the transcript)."""
+        system_note = UNFINISHED_NOTE if unfinished else None
+        context = self.context_note()
+        # As _generate_reply does: the new turn joins the history before trimming. Its text is
+        # not known yet; the voice replaces it after (its base64 must not count as text).
+        self.history.append(Turn([{"role": "user", "content": ""}]))
+        try:
+            prompt = self._context(reserve=(system_note or "") + FINAL_ROUND_NOTE + context,
+                                   tools=self.tools)  # fmt: skip
+        finally:
+            self.history.pop()
+        prompt[-1] = heard_message(audio)
+        if context:
+            add_note(prompt, context, label="Contexte")
+        if system_note:
+            add_note(prompt, system_note)
+        early = EarlyReply(audio, prompt, self.tools or None)
+        early.task = asyncio.create_task(early.run(
+            self.s.chat, model=self.brain, url=self.brain_url,
+            reasoning_budget=self.config.brain.reasoning_budget))
+        self._early = early
+
+    def _cancel_early(self) -> None:
+        if self._early is not None:
+            self._early.cancel()
+            self._early = None
+
+    def _adopt_early(self, prompt: list[dict[str, Any]],
+                     tools: list[dict[str, Any]] | None) -> EarlyReply | None:
+        """The early request, if it is exactly this one; otherwise it is dropped."""
+        early, self._early = self._early, None
+        if early is None:
+            return None
+        if early.tools == tools and early.prompt == prompt and not (
+                early.task is not None and early.task.cancelled()):
+            return early
+        early.cancel()
+        log.debug("Réponse anticipée abandonnée : %s", _difference(early, prompt, tools))
+        return None
+
     async def _respond(self, user_text: str | None, system_note: str | None = None, *,
                        goodbye_epoch: int | None = None) -> None:
         await self.set_state("thinking")
@@ -2002,6 +2138,14 @@ class LiveSession:
         messages = self._context(reserve=(system_note or "") + FINAL_ROUND_NOTE + context
                                  + vocabulary_note,
                                  tools=selected)
+        heard, self._heard = self._heard, None
+        if (heard is not None and user_text and heard[0] == user_text
+                and messages[-1] == {"role": "user", "content": user_text}):
+            # The history keeps the transcript; only this request carries the voice.
+            messages[-1] = heard_message(heard[1])
+            self._turn["heard_audio_ms"] = len(heard[1]) * 1000 / RATE
+            log.info("%s tour %d · le cerveau entend la phrase (%.1f s d'audio)", self.id,
+                     self._reply_id, len(heard[1]) / RATE)  # fmt: skip
         if context:
             add_note(messages, context, label="Contexte")
         if system_note:
@@ -2049,10 +2193,18 @@ class LiveSession:
                 add_note(prompt, vocabulary_note, label="Vocabulaire des appareils")
                 prompt.extend(messages[request_end:])
             model_request = time.monotonic()
-            stream = self.s.chat.stream(
-                prompt, tools, completion, model=self.brain, url=self.brain_url,
-                reasoning_budget=self.config.brain.reasoning_budget,
-            )
+            early = self._adopt_early(prompt, tools) if round_index == 0 else None
+            if early is not None:
+                completion = early.completion
+                stream = early.deltas()
+                self._turn["early_ms"] = round((model_request - early.started) * 1000)
+                log.info("%s tour %d · réponse anticipée sur l'audio (lancée %d ms avant le "
+                         "texte)", self.id, self._reply_id, self._turn["early_ms"])  # fmt: skip
+            else:
+                stream = self.s.chat.stream(
+                    prompt, tools, completion, model=self.brain, url=self.brain_url,
+                    reasoning_budget=self.config.brain.reasoning_budget,
+                )
             async for delta in stream:
                 self._mark_model_output(model_request)
                 for sentence in chunker.push(delta):

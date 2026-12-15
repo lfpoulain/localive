@@ -284,7 +284,7 @@ async function renderHome(version) {
     </div>
     <div class="grid">
       <div class="card stat"><span class="eyebrow">Écoute</span><strong>${esc(s.asr || "—")}</strong><small>transcription</small></div>
-      <div class="card stat"><span class="eyebrow">Cerveau</span><strong>${esc(s.brain_file || s.brain)}</strong><small>${esc(routerStatus(s))}</small></div>
+      <div class="card stat"><span class="eyebrow">Cerveau</span><strong>${esc(s.brain_file || s.brain)}</strong><small>${s.brain_hears_audio ? "Écoute directe de la voix · " : ""}${esc(routerStatus(s))}</small></div>
       <div class="card stat"><span class="eyebrow">Voix</span><strong>${esc(s.voices.female)} · ${esc(s.voices.male)}</strong><small>${esc(s.tts || "Phonon")}</small></div>
       <div class="card stat"><span class="eyebrow">Recherche web</span>
         <div class="row">${statePill(search.state === "ready", ["idle", "starting", "off"].includes(search.state), SEARCH_TEXT[search.state] || search.state)}</div>
@@ -626,9 +626,11 @@ const gigabytes = (bytes) => (bytes / 1e9).toLocaleString("fr-FR", { maximumFrac
 function modelAction(m) {
   if (m.state === "downloading" || m.state === "verifying") {
     const percent = m.total ? Math.floor((100 * m.done) / m.total) : 0;
+    // Several files (model, audio encoder, llama.cpp): say which one is on its way.
+    const step = m.file ? `<span class="muted mono">${esc(m.file)}</span>` : "";
     return m.state === "verifying"
-      ? '<span class="muted">Vérification…</span>'
-      : `<div class="progress" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${percent}%"></span></div>
+      ? `<span class="muted">Vérification…</span>${step}`
+      : `${step}<div class="progress" role="progressbar" aria-valuenow="${percent}" aria-valuemin="0" aria-valuemax="100"><span style="width:${percent}%"></span></div>
          <span class="muted mono">${m.total ? `${gigabytes(m.done)} / ${gigabytes(m.total)} Go` : "Connexion…"}</span>`;
   }
   if (m.installed) return `<span class="tag">${m.selected ? "utilisé" : "installé"}</span>`;
