@@ -28,6 +28,7 @@ from .config import (
     Config,
     merge,
 )
+from .engines import audio_encoders
 
 
 @dataclass(frozen=True)
@@ -47,6 +48,9 @@ class Setting:
     # "external_models": listed by the page from the chosen Ollama / LM Studio server
     # Shown only when another setting matches, e.g. "brain.backend=localive".
     only: str = ""
+    # Kept on the Cerveau page when the chosen model hears the voice (Localive's integration
+    # of Realtime1-Mini-Thinker): the engine, reasoning and tool-routing choices do not apply.
+    hearing: bool = False
 
 
 @dataclass(frozen=True)
@@ -207,14 +211,15 @@ SECTIONS: tuple[Section, ...] = (
                 "Les modèles GGUF trouvés dans le dossier models. Qwen3-4B (par défaut) est le "
                 "plus juste et le plus rapide dans nos mesures ; un modèle plus gros demande plus "
                 "de mémoire vidéo. Le décideur garde Qwen3-4B (page Interruptions).",
-                restart=True, dynamic="gguf", only="brain.backend=localive"),
+                restart=True, dynamic="gguf", only="brain.backend=localive", hearing=True),
         Setting("brain.audio_input", "Écoute directe de la voix",
                 "Automatique : si le modèle choisi a un encodeur audio dans son dossier (fichier "
                 "mmproj, comme Realtime1-Mini-Thinker de Fish Audio), le cerveau entend ta voix "
                 "au lieu de lire sa transcription ; Parakeet transcrit toujours pour Cornelius. "
                 "Il faut alors llama.cpp " + AUDIO_LLAMA_TAG + ", téléchargé avec le modèle. "
                 "Désactivée : le cerveau lit toujours la transcription.",
-                AUDIO_INPUT, restart=True, only="brain.backend=localive"),
+                AUDIO_INPUT, restart=True, advanced=True, only="brain.backend=localive",
+                hearing=True),
         Setting("brain.reasoning_level", "Niveau de réflexion",
                 "Avec Qwen3.5, réfléchir davantage peut retarder le premier son. "
                 "Le modèle par défaut Qwen3-4B-Instruct-2507 répond directement.",
@@ -225,13 +230,13 @@ SECTIONS: tuple[Section, ...] = (
                 LMSTUDIO_REASONING, only="brain.backend=lmstudio"),
         Setting("llm.temperature", "Créativité",
                 "Bas (0,2) : réponses précises et stables. Plus haut : plus variées.", minimum=0,
-                maximum=1.5, step=0.05),
+                maximum=1.5, step=0.05, hearing=True),
         Setting("llm.max_tokens", "Longueur maximale d'une réponse",
                 "Environ 400 jetons : une histoire courte. Plus : réponses plus longues possibles.",
-                minimum=64, maximum=4096, step=16, unit="jetons"),
+                minimum=64, maximum=4096, step=16, unit="jetons", hearing=True),
         Setting("llm.history_turns", "Échanges gardés en mémoire",
                 "Le contexte est de toute façon réduit pour tenir dans le modèle.", minimum=1,
-                maximum=50, step=1),
+                maximum=50, step=1, hearing=True),
         Setting("routing.enabled", "Choisir les outils après la transcription",
                 "Qwen reçoit directement les petits catalogues. d3-mini trie à partir de "
                 "6 outils, ou dès 2 si leurs schémas totalisent au moins 3 072 octets.",
@@ -255,24 +260,24 @@ SECTIONS: tuple[Section, ...] = (
                 maximum=10000, step=50, unit="ms", advanced=True),
         Setting("llm.tool_timeout_s", "Délai maximal d'un outil de Cornelius",
                 "Au-delà, Cornelius répond que l'outil n'a pas répondu (agent, Home Assistant "
-                "lent…).", minimum=5, maximum=300, step=5, unit="s"),
+                "lent…).", minimum=5, maximum=300, step=5, unit="s", hearing=True),
         Setting("brain.context", "Contexte",
                 "Cornelius envoie de longues consignes et des outils : 24 576 jetons conseillés.",
                 minimum=4096, maximum=131072, step=1024, unit="jetons", restart=True,
-                only="brain.backend=localive"),
+                only="brain.backend=localive", hearing=True),
         Setting("llm.model", "Nom publié",
                 "Le nom sous lequel Cornelius voit ce cerveau (/v1/models).", restart=True,
-                advanced=True),
+                advanced=True, hearing=True),
         Setting("brain.llama_dir", "Dossier llama.cpp",
                 "Le moteur : Vulkan (toutes cartes), CUDA (NVIDIA) ou CPU.", restart=True,
-                advanced=True, only="brain.backend=localive"),
+                advanced=True, only="brain.backend=localive", hearing=True),
         Setting("brain.gpu_layers", "Couches sur la carte graphique",
                 "99 : tout le modèle. Moins : une partie reste en mémoire vive (plus lent).",
                 minimum=0, maximum=999, step=1, restart=True, advanced=True,
-                only="brain.backend=localive"),
+                only="brain.backend=localive", hearing=True),
         Setting("brain.extra_args", "Options llama-server",
                 "Options supplémentaires du cerveau principal (pas du décideur).", restart=True,
-                advanced=True, only="brain.backend=localive"),
+                advanced=True, only="brain.backend=localive", hearing=True),
         Setting("llm.api_key", "Clé du serveur externe", "Seulement pour un serveur externe "
                 "qui en demande une.", restart=True, advanced=True, secret=True,
                 only="brain.backend!=localive"),
@@ -389,6 +394,14 @@ def choices_for(setting: Setting, config: Config) -> tuple[list[str], dict[str, 
         files.append(current)  # keep the configured file selectable, even if missing
     labels = {f: Path(f).stem + ("" if config.path(f).is_file() else " (introuvable)")
               for f in files}  # fmt: skip
+    stems = [Path(f).stem for f in files]
+    for f in files:  # the same file name in two folders (a copy kept for publishing…)
+        if stems.count(Path(f).stem) > 1:
+            labels[f] += f" ({Path(f).parent.name})"
+    if setting.key == "brain.model":
+        for f in files:
+            if config.path(f).is_file() and audio_encoders(config.path(f)):
+                labels[f] += " · entend la voix"
     if (setting.key == "brain.model" and QWEN_4B_MTP.path in files
             and config.path(QWEN_4B_MTP.path).is_file()):
         labels[QWEN_4B_MTP.path] = QWEN_4B_MTP.label
@@ -438,7 +451,7 @@ def schema(config: Config, restart_pending: set[str] | None = None) -> dict[str,
                 "choice_labels": labels,
                 "restart": s.restart, "min": s.minimum, "max": s.maximum, "step": s.step,
                 "unit": s.unit, "advanced": s.advanced, "secret": s.secret, "dynamic": s.dynamic,
-                "only": s.only,
+                "only": s.only, "hearing": s.hearing,
                 "type": type(default).__name__, "value": value, "default": default,
             }  # fmt: skip
             if s.secret:  # the page only learns whether a secret is set
@@ -446,7 +459,13 @@ def schema(config: Config, restart_pending: set[str] | None = None) -> dict[str,
             entries.append(entry)
         groups.append({"id": section.id, "title": section.title, "icon": section.icon,
                        "intro": section.intro, "settings": entries})  # fmt: skip
-    return {"file": str(config.file) if config.file else None, "groups": groups}
+    return {"file": str(config.file) if config.file else None, "groups": groups,
+            "hearing_models": hearing_models(config)}
+
+
+def hearing_models(config: Config) -> list[str]:
+    """The GGUF files of models/ that come with an audio encoder: they hear the voice."""
+    return [f for f in gguf_models(config) if audio_encoders(config.path(f))]
 
 
 def apply(config: Config, changes: dict[str, Any]) -> dict[str, Any]:

@@ -516,16 +516,31 @@ function shown(setting, group) {
   return match[2] === "=" ? equal : !equal;
 }
 
+// The chosen model hears the voice (an audio encoder next to it): Localive's own integration.
+// The page keeps only what applies to it, without the engine, reasoning or tool-routing choices.
+function hearingBrain(group) {
+  if (group.id !== "brain") return false;
+  const byKey = Object.fromEntries(group.settings.map((s) => [s.key, s]));
+  if (!byKey["brain.model"]) return false;
+  if (byKey["brain.backend"] && valueOf(byKey["brain.backend"]) !== "localive") return false;
+  if (byKey["brain.audio_input"] && valueOf(byKey["brain.audio_input"]) === "off") return false;
+  return (state.schema?.hearing_models || []).includes(valueOf(byKey["brain.model"]));
+}
+
+const HEARING_INTRO = "Ce cerveau entend directement ta voix : c’est l’intégration de Localive pour Realtime1-Mini-Thinker. Moteur, encodeur audio, outils et réponse anticipée sont réglés pour lui ; Parakeet transcrit toujours pour Cornelius. Fish Audio conseille une créativité de 0,6.";
+
 function renderSection(group) {
   const pending = new Set(state.status?.restart_pending || []);
-  const visible = group.settings.filter((s) => shown(s, group));
+  const hearing = hearingBrain(group);
+  const visible = group.settings.filter((s) => shown(s, group) && (!hearing || s.hearing));
   const basic = visible.filter((s) => !s.advanced);
   const advanced = visible.filter((s) => s.advanced);
   view.innerHTML = `
     <div class="page-head">
       <span class="eyebrow">Réglages</span>
       <h1>${esc(group.title)}</h1>
-      <p class="muted">${esc(group.intro)}</p>
+      <p class="muted">${esc(hearing ? HEARING_INTRO : group.intro)}</p>
+      ${hearing ? '<p><span class="tag">Écoute directe · intégration Localive</span></p>' : ""}
     </div>
     ${advanced.length ? `<div class="toolbar"><span class="muted">${basic.length} réglage${basic.length > 1 ? "s" : ""} essentiel${basic.length > 1 ? "s" : ""}, ${advanced.length} avancé${advanced.length > 1 ? "s" : ""}</span>
       <label class="row"><span class="muted">Réglages avancés</span><span class="switch"><input type="checkbox" id="show-advanced" ${state.advanced ? "checked" : ""}><span></span></span></label></div>` : ""}
@@ -768,7 +783,8 @@ function bindSection(group) {
       if (range && range.value !== input.value) range.value = input.value;
       renderSavebar();
       // Other settings depend on this one (the brain's engine): show the right ones.
-      if (group.settings.some((s) => (s.only || "").startsWith(`${setting.key}=`) || (s.only || "").startsWith(`${setting.key}!=`))) {
+      const hearingKey = group.id === "brain" && ["brain.model", "brain.audio_input"].includes(setting.key);
+      if (hearingKey || group.settings.some((s) => (s.only || "").startsWith(`${setting.key}=`) || (s.only || "").startsWith(`${setting.key}!=`))) {
         renderSection(group);
       }
     };

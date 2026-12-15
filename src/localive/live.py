@@ -222,7 +222,7 @@ class Services:
 
     @property
     def routed_prefix(self) -> bool:
-        if not self.config.routing.enabled:
+        if not self.config.routing.enabled or self.hears_audio:
             return False
         return self.router is not None or self.router_starting or (
             self.request_router is not None and time.monotonic() >= self.router_retry_at
@@ -1083,7 +1083,10 @@ class LiveSession:
                 self.tools.append(search.TOOL)
                 if self.s.search_manager:
                     self.s.search_manager.start(self.s.http)
-            self._route_tools = self.config.routing.enabled and should_route_tools(self.tools)
+            # A brain that hears the voice gets every tool itself: the router reads the
+            # transcript, it would delay the reply (and keep the early request from applying).
+            self._route_tools = (self.config.routing.enabled and should_route_tools(self.tools)
+                                 and not self.s.hears_audio)  # fmt: skip
         if self.s.request_router and (self._route_tools or self._d3_goodbye):
             self.s.request_router()
         voice = ((session.get("audio") or {}).get("output") or {}).get("voice")

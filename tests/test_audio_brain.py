@@ -287,3 +287,47 @@ async def test_speech_that_goes_on_cancels_the_early_request(client):  # noqa: F
     await asyncio.sleep(0.1)
     assert c.session._early is None  # the check said "not finished": request cancelled
     assert c.session._reply is None
+
+
+def test_the_page_knows_which_models_hear(config):
+    touch(config, "models/Qwen/q.gguf")
+    page = settings.schema(config)
+    assert page["hearing_models"] == [MODEL]
+    brain = next(g for g in page["groups"] if g["id"] == "brain")
+    model = next(s for s in brain["settings"] if s["key"] == "brain.model")
+    assert model["choice_labels"][MODEL].endswith("entend la voix")
+    assert not model["choice_labels"]["models/Qwen/q.gguf"].endswith("entend la voix")
+    kept = {s["key"] for s in brain["settings"] if s["hearing"]}
+    assert {"brain.model", "llm.temperature", "llm.max_tokens"} <= kept
+    assert not kept & {"brain.backend", "brain.reasoning_level", "routing.enabled",
+                       "brain.external_model", "llm.lmstudio_reasoning"}
+
+
+async def test_a_brain_that_hears_skips_the_tool_router(client):  # noqa: F811
+    c = client(["D'accord."])
+    c.session.config.routing.enabled = True
+    c.session.s.hears_audio = True
+    many = [{"type": "function", "name": f"tool_{i}__run", "description": "x" * 600,
+             "parameters": {"type": "object", "properties": {}}} for i in range(8)]
+    session = {**SESSION, "delegation": {"type": "responses", "responses": {
+        "instructions": "", "tools": many}}}
+    await c.session.handle({"type": "session.start", "session": session})
+    assert c.session._route_tools is False
+    assert c.session.s.routed_prefix is False
+
+
+def test_an_encoder_belongs_to_its_own_model_in_a_shared_folder(tmp_path):
+    from localive.engines import audio_encoders
+
+    folder = tmp_path / "models/decision"
+    folder.mkdir(parents=True)
+    for name in ("Qwen3.5-0.8B-Q8_0.gguf", "d1-Omni-2B-Q8_0.gguf", "mmproj-d1-Omni-2B-Q8_0.gguf"):
+        (folder / name).touch()
+    assert audio_encoders(folder / "Qwen3.5-0.8B-Q8_0.gguf") == []
+    assert [p.name for p in audio_encoders(folder / "d1-Omni-2B-Q8_0.gguf")] == [
+        "mmproj-d1-Omni-2B-Q8_0.gguf"]
+    alone = tmp_path / "models/gemma"
+    alone.mkdir(parents=True)
+    for name in ("gemma-4-E4B-it-Q4_K_M.gguf", "mmproj-F16.gguf"):
+        (alone / name).touch()
+    assert audio_encoders(alone / "gemma-4-E4B-it-Q4_K_M.gguf")  # generic name: its folder

@@ -40,6 +40,29 @@ def fast_attention(extra: list[str], mode: str = "on") -> list[str]:
     return defaults
 
 
+_QUANT = re.compile(r"[-_.](?:i?q\d\w*|bf16|f16|f32|mxfp4\w*)$", re.IGNORECASE)
+
+
+def _encoder_base(encoder: Path) -> str:
+    """``mmproj-Realtime1-Mini-Thinker-Q8_0.gguf`` -> ``realtime1-mini-thinker``; a generic
+    name (``mmproj-F16.gguf``) gives ``""``."""
+    name = encoder.stem.lower().removeprefix("mmproj").lstrip("-_.")
+    base = "" if _QUANT.fullmatch("-" + name) else _QUANT.sub("", name)
+    return "" if base == "model" else base  # llama.cpp's default name: mmproj-model-f16
+
+
+def audio_encoders(model: Path) -> list[Path]:
+    """The encoders (``mmproj-*.gguf``) next to a model file that belong to it: their name,
+    without the quantization, starts the model's (``mmproj-Realtime1-Mini-Thinker-Q8_0`` for
+    every ``Realtime1-Mini-Thinker-*``); a generic name belongs to its whole folder. The
+    encoder of another model in a shared folder (``mmproj-d1-Omni-2B``) does not count."""
+    if not model.parent.is_dir():
+        return []
+    stem = model.stem.lower()
+    return sorted(p for p in model.parent.glob("mmproj*.gguf")
+                  if stem.startswith(_encoder_base(p)))  # fmt: skip
+
+
 def audio_projector(config: Config) -> Path | None:
     """The audio encoder shipped next to the brain's model (``mmproj-*.gguf``), if it is to be
     used: Localive's own llama.cpp, ``brain.audio_input`` not off. With several, the one whose
@@ -48,7 +71,7 @@ def audio_projector(config: Config) -> Path | None:
     if brain.backend != "localive" or not brain.managed or brain.audio_input == "off":
         return None
     model = config.path(brain.model)
-    found = sorted(model.parent.glob("mmproj*.gguf"))
+    found = audio_encoders(model)
     if not found:
         return None
     stem = model.stem.lower()

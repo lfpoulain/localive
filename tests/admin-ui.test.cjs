@@ -303,3 +303,33 @@ test("home displays the live endpoint and the current router state", async () =>
   await tick(5000);
   assert.match(view.innerHTML, /routeur prêt \(routeur A&amp;B\.gguf\)/);
 });
+
+test("a brain that hears the voice shows only Localive's integration settings", async () => {
+  const { context, view } = await page("#home");
+  const setting = (key, extra = {}) => ({
+    key, label: key, help: "", choices: [], choice_labels: {}, value: "", default: "",
+    type: "str", only: "", hearing: false, advanced: false, ...extra,
+  });
+  context.schemaForTest = {
+    hearing_models: ["models/R/fr.gguf"],
+    groups: [{ id: "brain", title: "Cerveau", intro: "Intro générale", settings: [
+      setting("brain.backend", { value: "localive", choices: ["localive", "ollama"] }),
+      setting("brain.model", { value: "models/R/fr.gguf", choices: ["models/R/fr.gguf", "models/q.gguf"],
+                               only: "brain.backend=localive", hearing: true }),
+      setting("brain.reasoning_level", { value: "off", choices: ["off", "low"], only: "brain.backend=localive" }),
+      setting("llm.temperature", { value: 0.6, type: "float", hearing: true }),
+      setting("routing.enabled", { value: true, type: "bool" }),
+    ] }],
+  };
+  vm.runInContext("state.schema = schemaForTest; renderSection(state.schema.groups[0])", context);
+  assert.match(view.innerHTML, /data-row="brain.model"/);
+  assert.match(view.innerHTML, /data-row="llm.temperature"/);
+  assert.doesNotMatch(view.innerHTML, /data-row="brain.backend"|data-row="brain.reasoning_level"|data-row="routing.enabled"/);
+  assert.match(view.innerHTML, /Écoute directe · intégration Localive/);
+
+  // Another model (it reads the transcript): the whole page is back.
+  vm.runInContext('state.dirty.set("brain.model", "models/q.gguf"); renderSection(state.schema.groups[0])', context);
+  assert.match(view.innerHTML, /data-row="brain.backend"/);
+  assert.match(view.innerHTML, /data-row="routing.enabled"/);
+  assert.match(view.innerHTML, /Intro générale/);
+});

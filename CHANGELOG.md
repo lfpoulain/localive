@@ -16,6 +16,13 @@
   si la requête normale lui est strictement identique ; sinon (phrase qui continue, remerciement,
   nom d’appareil à préciser, tri des outils actif) elle est annulée. Environ 0,2 s de gagnées
   quand Smart Turn conclut dès la première pause.
+- **Page Cerveau d’un cerveau qui entend** : quand le modèle choisi entend la voix, la page passe
+  en « Écoute directe · intégration Localive » et ne garde que ce qui le concerne (modèle,
+  créativité, longueur, mémoire, délai des outils ; contexte et moteur en avancé). Le choix du
+  moteur, la réflexion et le tri des outils disparaissent ; la liste marque « entend la voix ».
+  Le tri des outils n’est plus démarré : le cerveau reçoit tous les outils.
+- Un encodeur audio n’est attribué qu’au modèle dont il porte le nom (ou à tout son dossier s’il a
+  un nom générique) : celui de d1-Omni-2B ne fait plus « entendre » les autres modèles du dossier.
 - Les têtes MTP et les matrices d’importance ne sont plus proposées comme modèles.
 - **Attendre la réponse avant de réécouter** (`turn.wait_for_reply`, ou
   `localive.wait_for_reply` par session) : le micro est ignoré de la fin de la demande
