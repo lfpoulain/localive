@@ -13,7 +13,7 @@ La colonne **Parakeet** indique si la transcription est désactivée, en chargem
 | Page | Usage |
 |---|---|
 | Conversation | Attendre la fin de la réponse, choisir les voix, parler pendant une attente ou raccrocher sur une formule de fin |
-| Realtime1 | Installer et choisir LFP E192, LFP Light E128 ou Fish Audio Q4_K_M |
+| Realtime1 | Installer et choisir LFP E192, LFP Light E128, LFP Light E128-K6 ou Fish Audio Q4_K_M |
 | Serveur | Régler l’adresse, le port, le jeton et la recherche web |
 
 Les paramètres moins fréquents restent dans **Réglages avancés**. [Liste et valeurs par défaut](reglages.md)

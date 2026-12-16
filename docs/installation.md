@@ -51,7 +51,8 @@ L’option `-Device cpu|cuda` choisit le processeur de transcription. Le réglag
 utilise une carte NVIDIA disponible. L’option `-Llama cpu|vulkan` choisit le moteur du modèle
 conversationnel. Pour installer Localive sur une machine sans carte graphique, utilisez
 `scripts/setup.ps1 -Device cpu -Llama cpu`. L’option `-SkipVoice` reporte Phonon et
-`-Models realtime1-fr-light` installe la version française légère.
+`-Models realtime1-fr-light` installe la version française légère. Pour essayer E128-K6,
+utilisez `-Models realtime1-fr-light-k6`.
 
 À la première installation, le cerveau utilise par défaut llama.cpp **Vulkan**, compatible avec les cartes graphiques
 récentes (NVIDIA, AMD, Intel). Pour la recherche web, installez
@@ -87,6 +88,7 @@ Options :
 | `--systemd` | Installe et démarre le service utilisateur `localive` |
 | `--skip-voice` | Reporte Phonon |
 | `--models realtime1-fr-light` | Version française légère |
+| `--models realtime1-fr-light-k6` | Version française légère avec six experts actifs par jeton |
 
 Avec `--systemd` : `systemctl --user status localive`, `journalctl --user -u localive -f`.
 Pour qu'il démarre sans session ouverte : `sudo loginctl enable-linger $USER`.
@@ -97,10 +99,13 @@ Sans service : `scripts/start.sh`.
 | Identifiant | Variante | Disque, encodeur inclus | Mémoire vidéo indicative |
 |---|---|---:|---:|
 | `realtime1-fr` | LFP E192, par défaut | 11 Go | 12,8 Go |
-| `realtime1-fr-light` | LFP Light E128 | 8,2 Go | 9,6 Go |
+| `realtime1-fr-light` | LFP Light E128, huit experts actifs | 8,2 Go | 9,6 Go |
+| `realtime1-fr-light-k6` | LFP Light E128-K6, six experts actifs | 8,2 Go | 9,9 Go |
 | `realtime1-mini-thinker` | Fish Audio Q4_K_M | 21,3 Go | 21 Go |
 
-Le sélecteur **Realtime1** propose uniquement les variantes dont les poids, l’encodeur et le moteur sont présents. Les trois partagent un encodeur de 0,7 Go dans `models/Realtime1-Mini-Thinker`. L’accueil confirme l’écoute directe après démarrage. En cas de fichier manquant, ouvrez **Realtime1**, complétez le téléchargement et redémarrez Localive.
+Le sélecteur **Realtime1** propose uniquement les variantes dont les poids, l’encodeur et le moteur sont présents. Elles partagent un encodeur de 0,7 Go dans `models/Realtime1-Mini-Thinker`. L’accueil confirme l’écoute directe après démarrage. En cas de fichier manquant, complétez le téléchargement dans **Realtime1**.
+
+Pour tester **E128-K6**, choisissez **LFP · Français Light E128-K6** dans **Realtime1 → Modèle actif**. Cliquez sur **Enregistrer** puis **Redémarrer Localive**. Le fichier GGUF active directement six experts sur 128 par jeton. Il occupe 7,5 Go supplémentaires si l’E128 standard est déjà installé. Les deux fichiers peuvent cohabiter.
 
 Pour une première installation, passez l’identifiant à `-Models` sous Windows ou `--models` sous Linux. Pour plusieurs versions, séparez les identifiants par des virgules ou utilisez `all`. La première devient active. L’installateur respecte un fichier `localive.toml` existant et reprend par défaut le profil Realtime1 qui y figure.
 

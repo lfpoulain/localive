@@ -10,7 +10,7 @@
 
 Localive relie le miroir et les satellites de Cornelius à **Realtime1-Mini-Thinker** de Fish Audio. Le modèle reçoit directement la voix et les outils de Cornelius. **Phonon** (`ptts` 0.9) lit la réponse sur le processeur avec Ninon ou Lucien. Quand le profil autorise la [mémoire de Cornelius](docs/cornelius.md#mémoire-de-cornelius), Parakeet transcrit les demandes en parallèle. Les clients WebRTC et WebSocket utilisent la même logique de conversation.
 
-La version française **LFP E192** est proposée par défaut. La page **Realtime1** propose aussi [LFP Light E128](https://huggingface.co/lfpoulain/Realtime1-Mini-Thinker-FR-GGUF) et la version originale de Fish Audio. [Tailles et installation](docs/installation.md#choisir-realtime1)
+La version française **LFP E192** est proposée par défaut. La page **Realtime1** propose aussi [LFP Light E128 et E128-K6](https://huggingface.co/lfpoulain/Realtime1-Mini-Thinker-FR-GGUF) et la version originale de Fish Audio. [Tailles et installation](docs/installation.md#choisir-realtime1)
 
 Dans **Conversation**, activez **Attendre la fin de la réponse avant de réécouter** pour ignorer le micro pendant la réflexion, les outils et toute la lecture. Cette option est activée à la première installation. [Fonctionnement du micro](docs/protocole.md#attendre-la-réponse-avant-de-réécouter)
 

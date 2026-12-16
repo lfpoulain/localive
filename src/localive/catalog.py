@@ -1,4 +1,4 @@
-"""The three Realtime1 profiles supported by the installer and the administration API."""
+"""Realtime1 profiles shared by the installer and the administration API."""
 
 from __future__ import annotations
 
@@ -39,15 +39,20 @@ REALTIME1 = Model(
 )
 REALTIME1_LIGHT = Model(
     "realtime1-fr-light", "LFP · Français Light E128", 8.2,
-    "Pour les cartes plus modestes. 128 experts et environ 9,6 Go de mémoire vidéo.",
+    "8 experts actifs sur 128 par jeton. Environ 9,6 Go de mémoire vidéo.",
     FR_REPO, "Realtime1-Mini-Thinker-FR-Light-E128-IQ2_S.gguf",
+)
+REALTIME1_LIGHT_K6 = Model(
+    "realtime1-fr-light-k6", "LFP · Français Light E128-K6", 8.2,
+    "Expérimental. 6 experts actifs sur 128 par jeton. Environ 9,9 Go de mémoire vidéo.",
+    FR_REPO, "Realtime1-Mini-Thinker-FR-Light-E128-K6-IQ2_S.gguf",
 )
 REALTIME1_FULL = Model(
     "realtime1-mini-thinker", "Fish Audio · Original Q4_K_M", 21.3,
     "Version complète de référence. 256 experts et environ 21 Go de mémoire vidéo.",
     "ggml-org/Realtime1-Mini-Thinker-GGUF", "Realtime1-Mini-Thinker-Q4_K_M.gguf",
 )
-CATALOG = (REALTIME1, REALTIME1_LIGHT, REALTIME1_FULL)
+CATALOG = (REALTIME1, REALTIME1_LIGHT, REALTIME1_LIGHT_K6, REALTIME1_FULL)
 BY_ID = {m.id: m for m in CATALOG}
 BY_PATH = {m.path: m for m in CATALOG}
 DEFAULT_ID = REALTIME1.id

@@ -236,10 +236,11 @@ def test_home_network_addresses_come_before_vpn_and_virtual_switches(monkeypatch
     assert server.lan_addresses() == ["10.0.0.10", "172.21.80.1", "100.114.39.116"]
 
 
-async def test_models_are_downloaded_from_the_admin_page(client, monkeypatch):
-    import asyncio
-
+@pytest.mark.parametrize("model_id", ["realtime1-fr-light", "realtime1-fr-light-k6"])
+async def test_models_are_downloaded_from_the_admin_page(client, monkeypatch, model_id):
     from localive import install
+    from localive.catalog import BY_ID
+    from localive.engines import server_binary
 
     def fake_hub_file(repo, filename, folder, progress=None):
         progress(5, 10)
@@ -250,21 +251,18 @@ async def test_models_are_downloaded_from_the_admin_page(client, monkeypatch):
 
     monkeypatch.setattr(install, "hub_file", fake_hub_file)
     rows = (await (await client.get("/api/models")).json())["models"]
-    from localive.engines import server_binary
-
     config = client.instance.config
     binary = server_binary(config, config.brain.llama_dir)
     binary.parent.mkdir(parents=True)
     binary.touch()
-    assert [m["id"] for m in rows] == [
-        "realtime1-fr", "realtime1-fr-light", "realtime1-mini-thinker"]
-    light = next(m for m in rows if m["id"] == "realtime1-fr-light")
+    assert [m["id"] for m in rows] == list(BY_ID)
+    light = next(m for m in rows if m["id"] == model_id)
     assert not light["installed"] and light["state"] == "idle"
-    response = await client.post("/api/models/download", json={"id": "realtime1-fr-light"})
+    response = await client.post("/api/models/download", json={"id": model_id})
     assert response.status == 200
     for _ in range(50):
         rows = (await (await client.get("/api/models")).json())["models"]
-        light = next(m for m in rows if m["id"] == "realtime1-fr-light")
+        light = next(m for m in rows if m["id"] == model_id)
         if light["state"] == "done":
             break
         await asyncio.sleep(0.02)
@@ -273,6 +271,9 @@ async def test_models_are_downloaded_from_the_admin_page(client, monkeypatch):
     choices = next(s for g in settings.schema(client.instance.config)["groups"]
                    for s in g["settings"] if s["key"] == "brain.model")["choices"]
     assert light["path"] in choices  # offered in the dropdown right away
+    saved = await client.put("/api/settings", json={"brain.model": light["path"]})
+    assert (await saved.json())["restart_pending"] == ["brain.model"]
+    assert load_config(config.file).brain.realtime_profile == BY_ID[model_id]
     assert (await client.post("/api/models/download", json={"id": "nope"})).status == 400
 
 

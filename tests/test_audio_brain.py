@@ -113,7 +113,10 @@ def test_the_catalogue_downloads_the_encoder_and_the_runtime():
     assert REALTIME1.paths == (f"{FOLDER}/Realtime1-Mini-Thinker-FR-E192-IQ2_S.gguf", ENCODER)
     family = [m for m in BY_ID.values() if m.family == "Fish Audio"]
     assert [m.id for m in family] == [
-        "realtime1-fr", "realtime1-fr-light", "realtime1-mini-thinker"]
+        "realtime1-fr", "realtime1-fr-light", "realtime1-fr-light-k6", "realtime1-mini-thinker"]
+    k6 = BY_ID["realtime1-fr-light-k6"]
+    assert k6.repo == REALTIME1.repo
+    assert k6.paths == (f"{FOLDER}/Realtime1-Mini-Thinker-FR-Light-E128-K6-IQ2_S.gguf", ENCODER)
     for model in family:  # one folder: they share the audio encoder
         assert model.runtime == AUDIO_LLAMA_TAG and model.folder == FOLDER
         assert model.paths[1] == ENCODER

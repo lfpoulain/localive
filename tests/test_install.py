@@ -139,7 +139,7 @@ def test_extra_brains_are_chosen_by_name():
     assert all(f"`{name}`" in doc for name in install.BY_ID)
 
 
-@pytest.mark.parametrize("names", [[], ["realtime1-fr-light"], ["all"]])
+@pytest.mark.parametrize("names", [[], ["realtime1-fr-light"], ["realtime1-fr-light-k6"], ["all"]])
 def test_install_realtime_with_one_shared_encoder(tmp_path, monkeypatch, names):
     monkeypatch.chdir(tmp_path)
     args = ["localive.install", "--device", "cuda"]

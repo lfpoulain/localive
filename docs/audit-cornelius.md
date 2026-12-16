@@ -2,9 +2,9 @@
 
 ## Quel modèle garder ?
 
-**LFP E192** est le profil par défaut pour les conversations en français. Il fonctionne sur la machine testée avec les outils de Cornelius. **E128** est le choix à essayer si la mémoire vidéo manque. La version **Fish Audio Q4_K_M** permet de comparer avec le modèle de référence. Les trois variantes partagent le même encodeur. [Installation et mémoire](installation.md#choisir-realtime1)
+**LFP E192** est le profil par défaut pour les conversations en français. Il fonctionne sur la machine testée avec les outils de Cornelius. **E128** est le choix à essayer si la mémoire vidéo manque. **E128-K6** utilise les mêmes poids avec six experts actifs par jeton au lieu de huit. La version **Fish Audio Q4_K_M** permet de comparer avec le modèle de référence. Toutes les variantes partagent le même encodeur. [Installation et mémoire](installation.md#choisir-realtime1)
 
-Les essais sur E192 et E128 ne suffisent pas à classer les trois modèles. Pour les comparer, il faudrait rejouer un corpus plus large avec les mêmes outils et consignes, compter les appels corrects, puis comparer le délai médian et les 5 % de réponses les plus lentes, à froid et à chaud.
+Les mesures ci-dessous portent sur E192 et E128 standard. Pour comparer toutes les variantes, il faudrait rejouer un corpus plus large avec les mêmes outils et consignes, compter les appels corrects, puis comparer le délai médian et les 5 % de réponses les plus lentes, à froid et à chaud.
 
 ## Ce qui reste dans le parcours courant
 
@@ -35,7 +35,7 @@ La génération, les appels d’outils, le raccrochage et la réouverture du mic
 
 ## Réglages vérifiés pour Realtime1
 
-La [fiche du modèle](https://huggingface.co/fishaudio/realtime1-mini-thinker) recommande une température de 0,6 pour la voix en direct. Le [serveur de référence de Fish](https://github.com/fishaudio/fish-realtime/blob/main/realtime/README.md) garde la voix des tours précédents et prépare une réponse annulable lors des pauses. Localive applique ces principes avec llama.cpp et les trois variantes GGUF. Il utilise Silero et Smart Turn pour détecter les tours, puis Phonon pour la voix. Le détecteur ATD et le moteur de service de Fish ne sont pas inclus.
+La [fiche du modèle](https://huggingface.co/fishaudio/realtime1-mini-thinker) recommande une température de 0,6 pour la voix en direct. Le [serveur de référence de Fish](https://github.com/fishaudio/fish-realtime/blob/main/realtime/README.md) garde la voix des tours précédents et prépare une réponse annulable lors des pauses. Localive applique ces principes avec llama.cpp et les variantes GGUF du catalogue. Il utilise Silero et Smart Turn pour détecter les tours, puis Phonon pour la voix. Le détecteur ATD et le moteur de service de Fish ne sont pas inclus.
 
 Sur E192, une demande d’heure suivie du calcul « sept fois six » a été rejouée avec les deux réglages de réflexion. Les deux modes ont appelé `clock__read` et trouvé 42. Sur le calcul, la génération complète a pris 242 et 251 ms en mode rapide, 721 et 725 ms avec réflexion étendue. Ces mesures excluent la synthèse, le transport vers le miroir et la lecture. Ce petit essai justifie le mode rapide par défaut pour ces demandes. Il ne mesure pas la qualité du raisonnement complexe. L’option **Réflexion étendue** se trouve dans les réglages avancés de Realtime1.
 

@@ -2,7 +2,7 @@
 
     python -m localive.install [--device auto|cpu|cuda] [--llama auto|vulkan|cuda|cpu]
                                [--skip-voice]
-                               [--models realtime1-fr-light|realtime1-mini-thinker|all]
+                               [--models PROFILE[,PROFILE...]|all]
 
 Every download is checked against a published size and SHA-256 and resumes after an
 interruption; what is already verified is kept, so running it again is safe.

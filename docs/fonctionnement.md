@@ -23,7 +23,7 @@ Localive peut lancer la génération dès la vérification de fin de phrase. Seu
 
 La transcription pour la [mémoire de Cornelius](cornelius.md#mémoire-de-cornelius) s’exécute dans un traitement séparé après validation du tour. Une file bornée garde l’ordre des demandes. Le micro, les outils et la lecture ne dépendent jamais du résultat de Parakeet.
 
-Les [trois variantes](installation.md#choisir-realtime1) utilisent un encodeur audio partagé et llama.cpp b13331. Au lancement, Localive vérifie la présence des fichiers et la capacité audio annoncée par le moteur. Une installation incomplète reste accessible dans l’administration.
+Les [variantes de Realtime1](installation.md#choisir-realtime1) utilisent un encodeur audio partagé et llama.cpp b13331. Au lancement, Localive vérifie la présence des fichiers et la capacité audio annoncée par le moteur. Une installation incomplète reste accessible dans l’administration.
 
 ## Interruptions
 
