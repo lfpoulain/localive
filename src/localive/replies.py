@@ -10,6 +10,7 @@ import logging
 import re
 import time
 import uuid
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 import aiohttp
@@ -288,6 +289,44 @@ _THANKS = re.compile(r"(?:(?:ok|okay|oui|d accord) )?(?:super |parfait )?merci(?
 def is_acknowledgement(text: str) -> bool:
     phrase = " ".join(normalize(text))
     return phrase in {"ok", "okay"} or bool(_THANKS.fullmatch(phrase))
+
+
+_DATE_DIFFERENCE = "date__difference"
+# A long chunk can end between the number and its unit. Only the last word of a
+# compound number is needed ("six mille cent trente-six", "quatre-vingts").
+_DURATION = re.compile(
+    r"\b(?:\d+|une?|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|"
+    r"quatorze|quinze|seize|vingts?|trente|quarante|cinquante|soixante|cents?|mille|millions?)"
+    r"(?:\s*(?:jours?|semaines?|mois|ans?|années?)\b|$)",
+    re.I,
+)
+
+
+class _DateSpeech:
+    """Hold only a possible estimate and what follows until the model ends this round.
+
+    Tool calls arrive after the text stream. A guess preceding a date calculation
+    must reach neither the voice nor the next model round as a stated fact.
+    """
+
+    def __init__(self, say: Callable[[str], None]) -> None:
+        self.say = say
+        self.spoken: list[str] = []
+        self.pending: list[str] = []
+
+    def push(self, sentence: str) -> None:
+        if self.pending or _DURATION.search(clean_for_speech(sentence)):
+            self.pending.append(sentence)
+        else:
+            self.spoken.append(sentence)
+            self.say(sentence)
+
+    def finish(self, completion: Completion) -> None:
+        if self.pending and any(c.name == _DATE_DIFFERENCE for c in completion.tool_calls):
+            completion.text = " ".join(self.spoken)
+        else:
+            for sentence in self.pending:
+                self.say(sentence)
 
 
 class Replies:
@@ -587,6 +626,9 @@ class Replies:
             # Long unpunctuated runs (lists) are cut at ~110 characters (~8 s of speech): a
             # correction then takes effect at the end of that piece, not 20 s later.
             chunker = SentenceChunker(max_chars=110)
+            schemas = {t["function"]["name"]: t for t in tools or []}
+            dates = _DateSpeech(say) if _DATE_DIFFERENCE in schemas else None
+            speak = dates.push if dates else say
             prompt = messages
             if vocabulary_note:
                 prompt = messages[:request_end]
@@ -608,7 +650,7 @@ class Replies:
                 async for delta in stream:
                     self.session._mark_model_output(model_request)
                     for sentence in chunker.push(delta):
-                        say(sentence)
+                        speak(sentence)
             finally:
                 # Once adopted, the early stream belongs to this reply. Interrupting the
                 # reply must release the only llama-server slot for the next turn.
@@ -618,7 +660,9 @@ class Replies:
             if final:
                 completion.tool_calls = []
             if rest:
-                say(rest)
+                speak(rest)
+            if dates:
+                dates.finish(completion)
             if completion.tool_calls:
                 self.session._mark_model_output(model_request)
             if (
@@ -631,7 +675,6 @@ class Replies:
                 await delegation.report("completed")
                 await self.session.close("user_goodbye")
                 return
-            schemas = {t["function"]["name"]: t for t in tools or []}
             for call in completion.tool_calls:  # ids Cornelius echoes back, unique per session
                 call.id = "call_" + uuid.uuid4().hex[:20]
                 if allows_summary_choice(schemas.get(call.name, {})):
