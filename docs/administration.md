@@ -4,7 +4,7 @@ Ouvrez [l’administration locale](http://127.0.0.1:8787). L’accueil indique l
 
 ## Pendant une conversation
 
-La table des sessions affiche le transport et l’état du micro. **En pause** signifie que Localive ignore les sons pendant le tour de Cornelius. **Coupé par le client** reste prioritaire, même lorsque le tour se termine. **Premier son prêt** mesure le délai de la dernière réponse entre la fin de parole estimée et le premier audio synthétisé, hors transport et haut-parleur.
+La carte **Micro** indique si Cornelius décide pour une conversation seule ou si la règle commune s’applique. La table des sessions affiche le transport et l’état du micro. **En pause** signifie que Localive ignore les sons pendant le tour de Cornelius. **Coupé par le client** reste prioritaire, même lorsque le tour se termine. **Premier son prêt** mesure le délai de la dernière réponse entre la fin de parole estimée et le premier audio synthétisé, hors transport et haut-parleur.
 
 La colonne **Parakeet** indique si la transcription est désactivée, en chargement, active ou indisponible pour cette session. Une erreur de transcription laisse la conversation vocale fonctionner.
 

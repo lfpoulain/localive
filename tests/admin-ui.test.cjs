@@ -247,11 +247,15 @@ test("home prioritizes Cornelius and reports the actual microphone and network s
   assert.match(view.innerHTML, /776 ms/);
   assert.match(view.innerHTML, /LFP · Français E192/);
   assert.doesNotMatch(view.innerHTML, /d3-mini|routeur|WebSocket Live/);
+  sessions[0].client_controls_wait = true;
+  sessions[0].wait_for_reply = false;
   sessions[0].microphone = "open";
   sessions[0].transcription = "off";
   connection.api_key_required = true;
   await tick(1000);
   assert.match(view.innerHTML, /Ouvert<\/td>/);
+  assert.match(view.innerHTML, /Interruptions possibles/);
+  assert.match(view.innerHTML, /Cornelius décide/);
   assert.match(view.innerHTML, /Désactivé<\/td>/);
   assert.doesNotMatch(view.innerHTML, /réseau sans jeton/);
 });

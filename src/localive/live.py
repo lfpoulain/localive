@@ -25,7 +25,7 @@ import time
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import aiohttp
@@ -81,6 +81,18 @@ class Services:
     turn: SmartTurn | None = None  # semantic end of turn (None: silence only)
     echo: EchoPool | None = None  # trained echo cancellers shared across sessions
     search_manager: SearxngManager | None = None
+    # Open conversations, not transport connections. WebRTC and WebSocket share these services.
+    conversations: set[LiveSession] = field(default_factory=set, init=False, repr=False)
+
+    def set_active(self, session: LiveSession, active: bool) -> None:
+        shared = len(self.conversations) > 1
+        if active:
+            self.conversations.add(session)
+        else:
+            self.conversations.discard(session)
+        if shared != (len(self.conversations) > 1):
+            for current in self.conversations:
+                current.sync_microphone()
 
 
 NEW_NOTE = (
@@ -113,6 +125,7 @@ class LiveSession:
         self.metrics = False  # opt-in: session.start {"localive": {"metrics": true}}
         self.end_on_goodbye = self.config.turn.end_on_goodbye
         self._client_wait = False
+        self._solo_override = False
         self._state_interjection = False  # voice.state "speaking" is a wait notice
         self._reported_mic: str | None = None
         self._turn: dict[str, float] = {}  # timings of the current turn (monotonic seconds)
@@ -195,8 +208,16 @@ class LiveSession:
             await self.send(event)
 
     @property
+    def client_controls_wait(self) -> bool:
+        # Old clients sent false by default. Only an explicit solo request can override the
+        # server, and never while another conversation is open.
+        active = self.s.conversations
+        return self._solo_override and len(active) == 1 and self in active
+
+    @property
     def wait_for_reply(self) -> bool:
-        # Cornelius sends false even when the user has not set a client preference.
+        if self.client_controls_wait:
+            return self._client_wait
         return self.config.turn.wait_for_reply or self._client_wait
 
     @property
@@ -280,6 +301,8 @@ class LiveSession:
             self.end_on_goodbye = options["end_on_goodbye"]
         if isinstance(options.get("wait_for_reply"), bool):
             self._client_wait = options["wait_for_reply"]
+            if not update or "wait_for_reply_scope" in options:
+                self._solo_override = options.get("wait_for_reply_scope") == "solo"
             self.sync_microphone()
         if "tools" in delegation or "tools" in session:
             raw = delegation.get("tools", session.get("tools"))
@@ -307,11 +330,12 @@ class LiveSession:
             self.voice = self.config.gender(voice)
 
     async def start(self, session: dict[str, Any]) -> None:
-        if self.started:
+        if self.started or self.closed:
             return
         self.configure(session)
         self.mic.start()
         self.started = True
+        self.s.set_active(self, True)
         self.output.started = time.monotonic()
         await self.send(
             {
@@ -338,6 +362,7 @@ class LiveSession:
         if self.closed:
             return
         self.closed = True
+        self.s.set_active(self, False)
         self.transcription.configure(False)
         current = asyncio.current_task()
         owned = [

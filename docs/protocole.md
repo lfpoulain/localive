@@ -110,7 +110,7 @@ acceptée : Localive apprend l'adresse du navigateur par ses vérifications de c
 
 | Événement | Prise en charge |
 |---|---|
-| `session.start` | Consignes, voix, `delegation.responses` (consignes, outils, modèle), `welcome_message` / `welcome_instructions`, `localive.metrics`, `localive.transcription`, `localive.end_on_goodbye`, `localive.wait_for_reply` |
+| `session.start` | Consignes, voix, `delegation.responses` (consignes, outils, modèle), `welcome_message` / `welcome_instructions`, `localive.metrics`, `localive.transcription`, `localive.end_on_goodbye`, `localive.wait_for_reply`, `localive.wait_for_reply_scope` |
 | `session.update` | Outils, consignes, voix, modèle de délégation et options `localive`. Confirmation `session.updated` |
 | `session.input_audio.append` | PCM16 16 kHz, blocs d'une seconde au plus (WebSocket seulement) |
 | `session.input_audio.mute` / `unmute` | Ignorer le micro ; répond `session.input_audio.muted` / `unmuted` |
@@ -155,10 +155,19 @@ mesure est indisponible.
 
 ### Attendre la réponse avant de réécouter
 
-Localive applique ce mode si **le serveur ou le client** le demande. Le réglage serveur
-`turn.wait_for_reply` s’applique aussi aux sessions en cours. L’installateur l’active
-dans les nouvelles configurations. Si la clé est absente, le client décide.
-Un `false` de Cornelius ne peut pas annuler un `true` du serveur.
+Cornelius envoie `localive.wait_for_reply` (booléen) et `localive.wait_for_reply_scope` valant `"solo"`.
+Cette portée exige la présence du booléen dans le même message. Localive compte les
+conversations démarrées et non closes, en WebRTC comme en WebSocket. Un canal de
+contrôle ou une connexion en attente ne compte pas comme une conversation.
+
+- Avec cette portée et une seule conversation, le booléen du client décide, y compris `false`.
+- À plusieurs ou avec un ancien client sans cette portée, la pause s’applique si
+  `turn.wait_for_reply` ou le client la demande. L’installateur active ce réglage serveur.
+
+Localive réévalue la règle dès le passage d’une à deux conversations et au retour à une seule,
+même pendant la lecture. La configuration du serveur ne change pas. Dans `/api/status`,
+`sessions[].client_controls_wait` indique si le choix individuel est prioritaire et
+`sessions[].wait_for_reply` donne la valeur appliquée.
 
 Le micro est ignoré pendant la réflexion, les appels d’outils, les interjections et
 la lecture de toutes les phrases, y compris l’accueil et les annonces. « Stop » ne
@@ -172,7 +181,7 @@ et ne connaît pas la latence exacte du haut-parleur du client.
 Le client peut demander ce mode avec `session.start` ou le modifier pendant la session.
 
 ```json
-{"type":"session.update","session":{"localive":{"wait_for_reply":true}}}
+{"type":"session.update","session":{"localive":{"wait_for_reply":false,"wait_for_reply_scope":"solo"}}}
 ```
 
 Le client n’a rien à suspendre lui-même : il peut continuer d’envoyer son audio.

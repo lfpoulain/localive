@@ -78,10 +78,18 @@ maximum. Tout export enregistre une copie qui peut contenir des données privée
 
 ## Micro et interruptions
 
-Dans **Conversation**, activez **Attendre la fin de la réponse avant de réécouter**.
-La colonne **Micro** de l’accueil passe de « En pause » à « Ouvert » à la fin de la lecture.
-Le miroir Cornelius affiche « Écoute en pause » puis « À l’écoute » sous l’orbe.
-Pour pouvoir interrompre de nouveau Cornelius, désactivez cette attente dans les deux applications.
+Dans Cornelius, ouvrez **Modèle de conversation**. Si votre miroir est seul en conversation,
+sa case **Attendre la réponse avant de réécouter** décide à la prochaine ouverture.
+Décochez-la pour interrompre Cornelius à la voix.
+
+Dès qu’une autre conversation démarre sur le même serveur, l’option **Attendre la fin
+de la réponse avant de réécouter** de Localive, dans **Conversation**, peut imposer la
+pause à tous les clients. Si elle est décochée, chacun conserve son choix. Dès qu’une
+seule conversation reste ouverte, le choix du miroir reprend la main. Un miroir au
+repos ne compte pas. Mettez les deux applications à jour pour bénéficier de cette règle.
+
+La colonne **Micro** de l’accueil indique « En pause », « Ouvert » ou « Coupé par le client ».
+Sur le miroir, « Écoute en pause » puis « À l’écoute » sous l’orbe indiquent quand parler.
 
 ## Dépannage
 

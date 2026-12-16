@@ -177,6 +177,63 @@ async def test_microphone_updates_even_without_a_change_of_phase(client):
         assert c.of("voice.state")[-1]["microphone"] == expected
 
 
+async def test_solo_preference_follows_conversations_not_connections(client):
+    c = client(tts_seconds=1.5)
+    first = c.session
+    first.config.turn.wait_for_reply = True
+    second = LiveSession(first.s, client()._receive)
+    third = LiveSession(first.s, client()._receive)
+    solo = {"localive": {"wait_for_reply": False, "wait_for_reply_scope": "solo"}}
+    try:
+        # Only the first session has actually started. A second socket alone does not count.
+        await first.start({**solo, "welcome_message": "Bonjour."})
+        assert not first.wait_for_reply and not first.mic.held
+        await first.handle({"type": "session.update", "session": {"localive": {"metrics": True}}})
+        assert not first.wait_for_reply
+        await first.start(solo)  # a duplicate start must not count twice
+        await second.start({**solo, "welcome_message": "Bonjour."})
+        assert first.wait_for_reply and first.mic.held
+        assert second.wait_for_reply and second.mic.held
+        for _ in range(50):
+            if c.of("voice.state")[-1]["microphone"] == "held":
+                break
+            await asyncio.sleep(.01)
+        assert c.of("voice.state")[-1]["microphone"] == "held"
+        await third.start({})
+        await second.close("disconnected")
+        assert first.mic.held and third.wait_for_reply
+        await first.handle({"type": "session.input_audio.mute"})
+        await third.close("disconnected")
+        assert not first.wait_for_reply and not first.mic.held
+        assert first.microphone == "muted"
+        assert first.config.turn.wait_for_reply  # no change to the shared configuration
+    finally:
+        await second.close("test")
+        await third.close("test")
+        await first.close("test")
+    assert not first.s.conversations
+
+
+async def test_solo_scope_can_be_negotiated_after_start_and_keeps_each_clients_pause(client):
+    first = client(tts_seconds=1.5).session
+    second = LiveSession(first.s, client()._receive)
+    first.config.turn.wait_for_reply = True
+    await first.start({"localive": {"wait_for_reply": False}, "welcome_message": "Bonjour."})
+    assert first.mic.held
+    await first.handle({"type": "session.update", "session": {"localive": {
+        "wait_for_reply": False, "wait_for_reply_scope": "solo"}}})
+    assert not first.mic.held
+    first.config.turn.wait_for_reply = False
+    try:
+        await second.start({"localive": {"wait_for_reply": True, "wait_for_reply_scope": "solo"}})
+        assert not first.wait_for_reply and second.wait_for_reply
+        await asyncio.sleep(0)  # let the welcome task start before disconnecting
+        await first.close("disconnected")
+        assert second.wait_for_reply
+    finally:
+        await second.close("test")
+
+
 async def test_server_wait_cannot_be_cancelled_by_the_client_default(client):
     c = client()
     c.session.config.turn.wait_for_reply = True

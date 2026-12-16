@@ -250,6 +250,8 @@ async function renderHome(version) {
   }
   const search = s.search || {};
   const firstUrl = s.connection.urls[0];
+  const solo = s.sessions.find((session) => session.client_controls_wait);
+  const pause = solo ? solo.wait_for_reply : s.wait_for_reply;
   const unsecured = s.connection.lan && !s.connection.api_key_required;
   const uptime = s.uptime_s > 3600 ? `${Math.floor(s.uptime_s / 3600)} h ${Math.floor((s.uptime_s % 3600) / 60)} min` : `${Math.floor(s.uptime_s / 60)} min`;
   const sessions = s.sessions.length
@@ -276,8 +278,8 @@ async function renderHome(version) {
       </div>
       <div class="card stat">
         <div class="card-head"><span class="eyebrow">Micro</span><a href="#turn">Conversation</a></div>
-        <strong>${s.wait_for_reply ? "Chacun son tour" : "Au choix de Cornelius"}</strong>
-        <small>${s.wait_for_reply ? "En pause jusqu’à la fin de chaque réponse" : "Les interruptions sont possibles sauf si le client les bloque."}</small>
+        <strong>${solo ? (pause ? "Chacun son tour" : "Interruptions possibles") : "Règle commune"}</strong>
+        <small>${solo ? "Cornelius décide tant qu’il est seul en conversation." : pause ? "La pause est imposée quand plusieurs conversations sont ouvertes." : "Chaque client décide pour sa conversation."}</small>
       </div>
       <div class="card stat"><span class="eyebrow">Voix</span><strong>${esc(s.voices.female)} · ${esc(s.voices.male)}</strong><small>Phonon · synthèse vocale</small></div>
       <div class="card stat"><span class="eyebrow">Recherche web</span>

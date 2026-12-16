@@ -29,7 +29,7 @@ Les [variantes de Realtime1](installation.md#choisir-realtime1) utilisent un enc
 
 Le mode [Attendre la fin de la réponse](protocole.md#attendre-la-réponse-avant-de-réécouter) ignore le micro pendant tout le tour. Le serveur attend la fin de la génération, de la synthèse, du tampon de sortie et des trames WebRTC encore en attente. L’audio ignoré ne peut pas constituer le début de la demande suivante.
 
-Quand les deux applications autorisent les interruptions, la voix baisse dès qu’une personne parle. Une nouvelle prise de parole validée coupe la réponse et transmet la voix directement à Realtime1. Une comparaison avec l’audio joué écarte les copies proches. Activez l’annulation d’écho si le micro capte beaucoup le haut-parleur. Un aparté peut encore être pris pour une nouvelle demande.
+Quand les interruptions sont autorisées, la voix baisse dès qu’une personne parle. Une nouvelle prise de parole validée coupe la réponse et transmet la voix directement à Realtime1. Une comparaison avec l’audio joué écarte les copies proches. Activez l’annulation d’écho si le micro capte beaucoup le haut-parleur. Un aparté peut encore être pris pour une nouvelle demande.
 
 ## Sélection des outils
 

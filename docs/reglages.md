@@ -11,7 +11,7 @@ Réglez le micro et les deux voix que Cornelius peut demander à Phonon.
 
 | Réglage | Clé | Par défaut | Description |
 |---|---|---|---|
-| Attendre la fin de la réponse avant de réécouter | `turn.wait_for_reply` | non | Localive ignore le micro pendant la réflexion, les appels d’outils et la lecture, y compris les annonces. Même « stop » est ignoré. Si vous désactivez ce réglage, Cornelius peut encore demander cette pause. |
+| Attendre la fin de la réponse avant de réécouter | `turn.wait_for_reply` | non | Si Cornelius est seul en conversation, son réglage décide. À plusieurs, cochez cette case pour imposer la pause à tous les clients. Même « stop » sera ignoré pendant la réponse. |
 | Voix féminine | `voice.female` | `Ninon` | Ninon (par défaut), Tiphaine, Hélène, Noémie, Coralie, Maëlys, Orianne, Solène, Lilou… ou un fichier .safetensors. Redémarrage. |
 | Voix masculine | `voice.male` | `Lucien` | Lucien (par défaut), Arnaud, Augustin, Jules, Baptiste, Marius… Redémarrage. |
 | Parler pendant une attente | `voice.wait_notice` | non | Après deux secondes sans réponse, la voix prononce une courte phrase. Si un outil attend encore son résultat, elle le signale. Une fois par demande. |

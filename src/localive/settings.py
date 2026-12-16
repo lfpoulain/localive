@@ -50,9 +50,9 @@ PAGES: tuple[Section, ...] = (
     Section("turn", "Conversation", "voice", (
         "Réglez le micro et les deux voix que Cornelius peut demander à Phonon."), (
         Setting("turn.wait_for_reply", "Attendre la fin de la réponse avant de réécouter",
-                "Localive ignore le micro pendant la réflexion, les appels d’outils et la lecture, "
-                "y compris les annonces. Même « stop » est ignoré. Si vous désactivez ce réglage, "
-                "Cornelius peut encore demander cette pause."),
+                "Si Cornelius est seul en conversation, son réglage décide. À plusieurs, "
+                "cochez cette case pour imposer la pause à tous les clients. Même « stop » sera "
+                "ignoré pendant la réponse."),
         Setting("voice.female", "Voix féminine",
                 "Ninon (par défaut), Tiphaine, Hélène, Noémie, Coralie, Maëlys, Orianne, Solène, "
                 "Lilou… ou un fichier .safetensors.", restart=True),

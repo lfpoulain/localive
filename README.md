@@ -12,7 +12,7 @@ Localive relie le miroir et les satellites de Cornelius à **Realtime1-Mini-Thin
 
 La version française **LFP E192** est proposée par défaut. La page **Realtime1** propose aussi [LFP Light E128 et E128-K6](https://huggingface.co/lfpoulain/Realtime1-Mini-Thinker-FR-GGUF) et la version originale de Fish Audio. [Tailles et installation](docs/installation.md#choisir-realtime1)
 
-Dans **Conversation**, activez **Attendre la fin de la réponse avant de réécouter** pour ignorer le micro pendant la réflexion, les outils et toute la lecture. Cette option est activée à la première installation. [Fonctionnement du micro](docs/protocole.md#attendre-la-réponse-avant-de-réécouter)
+Quand Cornelius est seul en conversation, sa case **Attendre la réponse avant de réécouter** suffit. À plusieurs, le réglage de Localive dans **Conversation** peut imposer la pause à tous les clients. Il est activé à la première installation. [Fonctionnement du micro](docs/protocole.md#attendre-la-réponse-avant-de-réécouter)
 
 > [!IMPORTANT]
 > **Vous utilisez déjà Localive 0.x ?** La version 1.0 prend uniquement en charge Realtime1 en local. Sauvegardez vos réglages puis [suivez la procédure de mise à jour](docs/installation.md#passer-à-localive-10) pour installer le moteur audio et actualiser les voix.

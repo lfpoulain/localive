@@ -126,6 +126,17 @@ async def send_live_event(ws, event: dict, transport=None) -> None:
         raise ConnectionError("Live audio client disconnected or too slow") from exc
 
 
+async def _disconnect(peer: LiveSession | WebRtcSession) -> None:
+    # aiohttp can cancel the request while the socket is closing. The audio tasks, echo
+    # canceller and WebRTC registration still belong to this session until close completes.
+    cleanup = asyncio.create_task(peer.close("disconnected"))
+    try:
+        await asyncio.shield(cleanup)
+    except asyncio.CancelledError:
+        await cleanup
+        raise
+
+
 def validate_live_event(event: object) -> str | None:
     """Reject malformed payloads before they reach the real-time pipeline.
 
@@ -150,6 +161,9 @@ def validate_live_event(event: object) -> str | None:
         for option in ("transcription", "end_on_goodbye", "wait_for_reply"):
             if option in local and not isinstance(local[option], bool):
                 return f"session.localive.{option} doit être un booléen."
+        if "wait_for_reply_scope" in local:
+            if local["wait_for_reply_scope"] != "solo" or "wait_for_reply" not in local:
+                return "Le mode solo exige session.localive.wait_for_reply et la portée « solo »."
         # Existing Cornelius clients can still send their former preference.
         if "goodbye_mode" in local and local["goodbye_mode"] not in ("phrases", "d3"):
             return "session.localive.goodbye_mode invalide."
@@ -472,6 +486,7 @@ class App:
                 "transport": "webrtc" if session.id in self.rtc else "websocket",
                 "since": round(session.created), "state": session.state,
                 "microphone": session.microphone, "wait_for_reply": session.wait_for_reply,
+                "client_controls_wait": session.client_controls_wait,
                 "transcription": session.transcription.state,
                 "last_audio_latency_ms": session.last_audio_latency_ms,
             })  # fmt: skip
@@ -652,9 +667,11 @@ class App:
         try:
             await self._pump(ws, session)
         finally:
-            await session.close("disconnected")
-            self.sessions.discard(session)
-            await ws.close()
+            try:
+                await _disconnect(session)
+            finally:
+                self.sessions.discard(session)
+                await ws.close()
         return ws
 
     async def create_webrtc(self, request: web.Request) -> web.Response:
@@ -715,7 +732,7 @@ class App:
         try:
             await self._pump(ws, link.session, audio=False)
         finally:
-            await link.close("disconnected")
+            await _disconnect(link)
         return ws
 
     def build(self) -> web.Application:

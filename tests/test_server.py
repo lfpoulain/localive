@@ -21,6 +21,9 @@ from localive.server import (
     {"type": "session.update", "session": {"tools": "clock"}},
     {"type": "session.update", "session": {"localive": {"end_on_goodbye": "false"}}},
     {"type": "session.update", "session": {"localive": {"wait_for_reply": "false"}}},
+    {"type": "session.start", "session": {"localive": {"wait_for_reply_scope": "solo"}}},
+    {"type": "session.update", "session": {"localive": {
+        "wait_for_reply": False, "wait_for_reply_scope": "all"}}},
     {"type": "session.update", "session": {"localive": {"transcription": "false"}}},
     {"type": "session.start", "session": {"localive": {"goodbye_mode": "auto"}}},
     {"type": "session.update", "session": {"localive": {"goodbye_mode": []}}},
@@ -89,6 +92,58 @@ async def test_bad_event_returns_error_and_connection_accepts_next_event(monkeyp
             assert warning["client_event_id"] == "x"
             await ws.send_json({"type": "session.start", "session": {}})
             assert (await ws.receive_json())["type"] == "accepted"
+
+
+async def test_solo_pause_returns_to_the_remaining_socket_after_disconnect():
+    from aiohttp import web
+
+    from tests.test_live import Client
+
+    peer = Client()
+    instance = App(peer.session.config)
+    instance.config.turn.wait_for_reply = True
+    instance.services = peer.session.s
+    instance.ready.set()
+    app = instance.build()
+    app.on_startup.clear()
+    disconnected = asyncio.Event()
+
+    @web.middleware
+    async def observe_disconnect(request, handler):
+        try:
+            return await handler(request)
+        finally:
+            if request.headers.get("Upgrade", "").lower() == "websocket":
+                disconnected.set()
+
+    app.middlewares.append(observe_disconnect)
+
+    async def start(ws):
+        await ws.send_json({"type": "session.start", "session": {"localive": {
+            "wait_for_reply": False, "wait_for_reply_scope": "solo"}}})
+        assert (await ws.receive_json(timeout=2))["type"] == "session.started"
+
+    async with TestClient(TestServer(app)) as client:
+        async def check(count):
+            status = await (await client.get("/api/status")).json()
+            assert status["wait_for_reply"] is True
+            assert len(status["sessions"]) == count
+            for row in status["sessions"]:
+                assert row["client_controls_wait"] == (count == 1)
+                assert row["wait_for_reply"] == (count > 1)
+
+        async with client.ws_connect("/v1/live/sessions") as first:
+            await start(first)
+            await check(1)
+            async with client.ws_connect("/live") as second:
+                await start(second)
+                await check(2)
+            await asyncio.wait_for(disconnected.wait(), timeout=2)
+            disconnected.clear()
+            await check(1)
+        await asyncio.wait_for(disconnected.wait(), timeout=2)
+        await check(0)
+        assert not instance.services.conversations
 
 
 async def test_health_identifies_live_wire_format(monkeypatch):
