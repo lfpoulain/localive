@@ -354,9 +354,10 @@ class LiveSession:
         ]
         await self.set_state("listening")
         if isinstance(session.get("welcome_message"), str) and session["welcome_message"].strip():
-            self._begin(self._say(session["welcome_message"].strip()))
+            self._begin(lambda: self._say(session["welcome_message"].strip()))
         elif isinstance(session.get("welcome_instructions"), str):
-            self._begin(self.replies.respond(None, system_note=session["welcome_instructions"]))
+            note = session["welcome_instructions"]
+            self._begin(lambda: self.replies.respond(None, system_note=note))
 
     async def close(self, reason: str) -> None:
         if self.closed:
@@ -460,6 +461,7 @@ class LiveSession:
         if self.closed or self.mic.held:
             return
         note = UNFINISHED_NOTE if utterance.unfinished else None
+        utterance.interrupted = self.output.busy
         if self.speaking:
             # Keep the actual earlier voice and any executed tools in the conversation.
             await self.interrupt()
@@ -468,7 +470,7 @@ class LiveSession:
             speech_end=utterance.heard_at, silence_ms=utterance.waited_ms, endpoint=time.monotonic()
         )
         self._begin(
-            self.replies.respond(None, system_note=note, audio=utterance.audio),
+            lambda: self.replies.respond(None, system_note=note, audio=utterance.audio),
             utterance.timings,
         )
         utterance.timings["turn_id"] = self._reply_id
@@ -502,25 +504,25 @@ class LiveSession:
         if not (running or self.output.busy or during_reply):
             self.mic.duck(False)
             note = UNFINISHED_NOTE if unfinished else None
-            self._begin(self.replies.respond(text, system_note=note), timings)
+            self._begin(lambda: self.replies.respond(text, system_note=note), timings)
             return
         if not self._reply_spoke and not self.output.busy:
             previous = self._reply_user_text
             turn = self._reply_turn
             await self.interrupt()
             if not running:
-                self._begin(self.replies.respond(text), timings)
+                self._begin(lambda: self.replies.respond(text), timings)
                 return
             did_something = turn is not None and any(m.get("role") == "tool" for m in turn.messages)
             if turn is not None and not did_something and turn in self.history:
                 self.history.remove(turn)  # nothing done yet: ask again, as one request
-                self._begin(self.replies.respond(f"{previous} {text}".strip()), timings)
+                self._begin(lambda: self.replies.respond(f"{previous} {text}".strip()), timings)
             else:
                 note = MERGE_NOTE.format(previous=previous)
-                self._begin(self.replies.respond(text, system_note=note), timings)
+                self._begin(lambda: self.replies.respond(text, system_note=note), timings)
             return
         await self.finish_sentence()
-        self._begin(self.replies.respond(text, system_note=NEW_NOTE), timings)
+        self._begin(lambda: self.replies.respond(text, system_note=NEW_NOTE), timings)
 
     async def announce(self, content: str) -> None:
         """Commentary from Cornelius (e.g. an agent finished): say it when idle."""
@@ -537,10 +539,15 @@ class LiveSession:
             and self.state != "thinking"
             and not (self.mic.segmenter and self.mic.segmenter.speaking)
         ):
-            self._begin(self.replies.respond(None, system_note=self._announcements.popleft()))
+            note = self._announcements.popleft()
+            self._begin(lambda: self.replies.respond(None, system_note=note))
 
     # -------------------------------------------------------------- replies
-    def _begin(self, coroutine: Awaitable[None], timings: dict[str, float] | None = None) -> None:
+    def _begin(
+        self, generate: Callable[[], Awaitable[None]], timings: dict[str, float] | None = None
+    ) -> None:
+        # A new utterance may cancel this task before its first tick. Create the inner
+        # coroutine only once it can actually be awaited.
         self._turn = timings if timings is not None else {}
         self._reply_written = True  # _respond sets it to False while the LLM writes
         self._reply_turn = None
@@ -551,11 +558,11 @@ class LiveSession:
         self._reply_said = ""
         self._turn_open = True
         self.sync_microphone()
-        self._reply = asyncio.create_task(self._run_reply(coroutine))
+        self._reply = asyncio.create_task(self._run_reply(generate))
 
-    async def _run_reply(self, coroutine: Awaitable[None]) -> None:
+    async def _run_reply(self, generate: Callable[[], Awaitable[None]]) -> None:
         try:
-            await coroutine
+            await generate()
         except asyncio.CancelledError:
             raise
         except (LlmError, TtsError) as exc:

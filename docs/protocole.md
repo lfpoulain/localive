@@ -76,10 +76,10 @@ Le client peut demander Parakeet dans `session.start` et modifier ce choix avec 
 
 - Un booléen explicite prime sur `asr.enabled`, désactivé par défaut. Une mise à jour sans cette clé conserve le choix de la session.
 - Cornelius l’active pour la mémoire autorisée du profil. Avec `false`, Localive vide la file et ignore tout résultat tardif, y compris si la transcription est réactivée ensuite. Une phrase commencée avant l’autorisation est exclue.
-- Chaque demande vocale validée émet `voice.user_turn`. La réponse et les appels d’outils peuvent arriver avant la transcription. Ne bloquez aucune action en attendant son arrivée.
-- Pour chaque texte exploitable, `session.input_transcript.delta` porte `memory_only: true`, `start_ms` et `end_ms`. Les horodatages se rapportent à l’entrée audio. Utilisez-les pour replacer la demande dans la conversation. Une transcription tardive ne change ni l’état du micro ni la décision de raccrocher.
+- Chaque demande vocale validée émet `voice.user_turn`. La réponse et les appels d’outils peuvent arriver avant la transcription. Le client n’a pas à synchroniser les deux flux.
+- Pour chaque texte exploitable, `session.input_transcript.delta` porte `memory_only: true`, `start_ms` et `end_ms`. Les horodatages se rapportent à l’entrée audio. Utilisez-les pour replacer la demande dans la conversation. Une transcription tardive ne change ni l’état du micro ni la décision de raccrocher. Le champ facultatif `overlap_checked: true` indique une interruption réelle pendant la lecture, après comparaison à la voix diffusée et filtrage de l’écho. Ce champ ne fournit aucune preuve d’identité.
 - Un échec de chargement ou de transcription émet `voice.provider_warning`. Une file pleine, une transcription vide ou une fermeture peuvent laisser une demande sans texte. Les autres sessions restent indépendantes.
-- Les alias Home Assistant restent dans les définitions d’outils envoyées à Realtime1. L’option `asr.device_vocabulary` concerne les demandes écrites en interne. Le texte de Parakeet ne modifie aucun appel.
+- Les alias Home Assistant restent dans les définitions d’outils envoyées à Realtime1. L’option `asr.device_vocabulary` concerne les demandes écrites en interne. Localive peut bloquer un allumage ou une extinction proposé par le modèle si le sens ou le nombre de cibles contredit la demande transcrite. Il ne crée jamais de commande à partir de la transcription. La vérification est limitée au tour concerné et attend au plus 600 ms après la proposition. Une interruption brève peut attendre jusqu’à 180 ms pour reconnaître « stop » une fois la lecture coupée.
 
 ## Points d'entrée
 

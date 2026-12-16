@@ -91,7 +91,7 @@ class TurnConfig:
     check_ms: int = 200  # first pause long enough to ask "has the user finished?"
     threshold: float = 0.5
     max_silence_ms: int = 3000  # unfinished ("mets un minuteur de…"): wait this long (Pipecat: 3s)
-    over_silence_ms: int = 700  # speaking over the assistant: end of sentence after this pause
+    over_silence_ms: int = 480  # 15 Silero frames of silence when interrupting
 
 
 DEFAULT_BRAIN = REALTIME1.path

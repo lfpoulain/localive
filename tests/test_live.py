@@ -991,7 +991,8 @@ async def test_speech_generation_stays_close_to_playback(client):
             finally:
                 self.closed = True
 
-    c = client(["Une phrase suffisamment longue pour être prononcée. " * 65])
+    # Distinct sentences exercise the playback queue even with repetition filtering.
+    c = client([" ".join(f"Voici la phrase suffisamment longue numéro {i}." for i in range(65))])
     tts = c.session.s.tts = FastTts()
     await c.session.start(SESSION)
     await c.session.on_user_text("Parle longtemps")

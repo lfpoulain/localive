@@ -1,8 +1,16 @@
-"""Model-only choice to speak a Cornelius tool's summary as the final answer."""
+"""Speech streaming, tool acknowledgements and verified answers."""
+from __future__ import annotations
 
 import json
+import re
+from collections.abc import Callable
+from typing import TYPE_CHECKING
 
-from .text import clean_for_speech
+from . import home_control, spoken_facts
+from .text import clean_for_speech, normalize
+
+if TYPE_CHECKING:
+    from .llm import Completion
 
 FINAL_SUMMARY = "speak_summary"
 TOOL_WAIT_NOTICE = "J’attends le résultat."
@@ -41,6 +49,15 @@ def extract_summary_choice(arguments: str) -> tuple[str, bool]:
     return json.dumps(values, ensure_ascii=False), use_summary
 
 
+def card_acknowledged(raw: str) -> bool:
+    """A display receipt is not a request for a second spoken answer."""
+    try:
+        data = json.loads(raw)
+    except (ValueError, RecursionError):
+        return False
+    return isinstance(data, dict) and data.get("accepted") is True and not data.get("error")
+
+
 def spoken_tool_result(output: object) -> str:
     if isinstance(output, str):
         try:
@@ -70,3 +87,106 @@ def spoken_tool_result(output: object) -> str:
         if any(c.isalnum() for c in cleaned):
             return cleaned
     return ""
+
+
+_DATE_DIFFERENCE = "date__difference"
+# A long chunk can end between the number and its unit. Only the last word of a
+# compound number is needed ("six mille cent trente-six", "quatre-vingts").
+_DURATION = re.compile(
+    r"\b(?:\d+|une?|deux|trois|quatre|cinq|six|sept|huit|neuf|dix|onze|douze|treize|"
+    r"quatorze|quinze|seize|vingts?|trente|quarante|cinquante|soixante|cents?|mille|millions?)"
+    r"(?:\s*(?:jours?|semaines?|mois|ans?|années?)\b|$)",
+    re.I,
+)
+
+
+class RoundSpeech:
+    """Defer possible device acknowledgements and estimates for legacy date tools.
+
+    Tool calls arrive after the text stream. A guess preceding a date calculation
+    must reach neither the voice nor the next model round as a stated fact.
+    """
+
+    def __init__(self, say: Callable[[str], None], tools: set[str], seen: set[str]) -> None:
+        self.say = say
+        self.tools = tools
+        self.seen = seen
+        self.filtered = False
+        self.internal = False
+        self.spoken: list[str] = []
+        self.pending: list[str] = []
+
+    def push(self, sentence: str, *, wait_for_sources: bool = False) -> None:
+        if self.internal:
+            return
+        public = spoken_facts.spoken_text(sentence)
+        if public != sentence:
+            self.filtered = self.internal = True
+            if not public:
+                return
+            sentence = public
+        possible_action = home_control.CONTROL in self.tools and re.search(
+            r"\b(?:allum\w*|etei\w*|coupe\w*|activ\w*|desactiv\w*|fait|ok|oui|commande|"
+            r"regle\w*|confirme\w*|d accord|lumiere\w*|lampe\w*|prise\w*|appareil\w*)\b",
+            " ".join(normalize(sentence)),
+        )
+        estimate = _DATE_DIFFERENCE in self.tools and _DURATION.search(clean_for_speech(sentence))
+        if (wait_for_sources or self.pending or estimate or possible_action
+                or spoken_facts.biography_claim(sentence)):
+            self.pending.append(sentence)
+        else:
+            self._emit(sentence)
+
+    def _emit(self, sentence: str) -> None:
+        # Keep punctuation inside numbers, signs and units. Never deduplicate across user turns.
+        keep = []
+        for part in re.split(r"(?<=[.!?…])\s+", sentence.strip()):
+            key = clean_for_speech(part).casefold().rstrip(".!…")
+            if key and key in self.seen:
+                self.filtered = True
+                continue
+            self.seen.add(key)
+            keep.append(part)
+        if keep:
+            text = " ".join(keep)
+            self.spoken.append(text)
+            self.say(text)
+
+    def review_date(
+        self, completion: Completion, *, date_only: bool, evidence: str, may_search: bool
+    ) -> bool:
+        """Return True to ask the model for sources once, never dispatch a guess."""
+        if self.spoken or not (date_only or spoken_facts.biography_claim(completion.text)):
+            return False
+        names = {call.name for call in completion.tool_calls}
+        if not names <= {"web_search", "ui__show_luna_card"}:
+            return False
+        self.pending.clear()
+        if "web_search" in names:
+            completion.text = ""
+            completion.tool_calls = [
+                c for c in completion.tool_calls if c.name == "web_search"
+            ]
+        elif may_search and "web_search" in self.tools:
+            return True
+        else:
+            date = spoken_facts.checked_date(completion.text, evidence)
+            if date:
+                answer = date if date_only else spoken_facts.spoken_text(completion.text)
+            else:
+                answer = "Je ne peux pas vérifier cette date."
+                completion.tool_calls = []
+            completion.text = answer
+            self.filtered = False
+            self._emit(answer)
+        return False
+
+    def finish(self, completion: Completion) -> None:
+        if self.pending and (home_control.switches(completion.tool_calls)
+                             or any(c.name == _DATE_DIFFERENCE for c in completion.tool_calls)):
+            self.filtered = True
+        else:
+            for sentence in self.pending:
+                self._emit(sentence)
+        if self.filtered:
+            completion.text = " ".join(self.spoken)

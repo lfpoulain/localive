@@ -62,7 +62,7 @@ L’activation automatique nécessite une version de Cornelius qui envoie [`sess
 
 Cornelius demande la transcription quand la personne est seule, reconnue et autorisée. Un satellite utilise le profil qui lui est associé. Une reconnaissance en cours de conversation peut activer Parakeet. La perte d’autorisation arrête les nouvelles transcriptions et écarte les résultats en attente. Seul un booléen est nécessaire pour ce signal. Cornelius garde les contrôles d’identité et d’attribution des paroles.
 
-L’accueil de Localive affiche l’état de **Parakeet** par session. Le premier chargement peut prendre du temps. Les réponses, les outils et le micro restent indépendants. Une demande encore en attente à la clôture peut manquer aux souvenirs. Le texte retenu est ensuite traité par le fournisseur d’extraction choisi dans Cornelius, qui peut être distant.
+L’accueil de Localive affiche l’état de **Parakeet** par session. Le premier chargement peut prendre du temps. Realtime1 reçoit toujours la voix directement. Pour un allumage ou une extinction, Localive peut attendre jusqu’à 600 ms de plus pour vérifier le sens de la demande si Parakeet est déjà actif. Une demande encore en attente à la clôture peut manquer aux souvenirs. Le texte retenu est ensuite traité par le fournisseur d’extraction choisi dans Cornelius, qui peut être distant.
 
 ## Débogage temporaire
 
@@ -76,11 +76,27 @@ Realtime1 a compris directement dans l’audio.
 Les traces détaillées restent en mémoire dans Cornelius pendant 15 minutes au
 maximum. Tout export enregistre une copie qui peut contenir des données privées.
 
+## Réponses factuelles
+
+Pour une date de naissance ou de décès publique, le modèle peut vérifier la réponse
+avec la recherche Web déjà autorisée par Cornelius. Si la date annoncée ne figure pas
+dans les extraits obtenus, Localive indique qu’il ne peut pas la vérifier. Quand le
+Web est désactivé, cette vérification reste indisponible. Une carte déjà affichée ne
+déclenche pas de seconde réponse si la première a été prononcée.
+
 ## Micro et interruptions
 
 Dans Cornelius, ouvrez **Modèle de conversation**. Si votre miroir est seul en conversation,
 sa case **Attendre la réponse avant de réécouter** décide à la prochaine ouverture.
-Décochez-la pour interrompre Cornelius à la voix.
+Décochez-la pour interrompre Cornelius à la voix. Localive baisse le volume puis attend
+environ une demi-seconde de silence pour valider la nouvelle demande. Sur un « stop » isolé
+reconnu à temps par Parakeet, il garde le silence. Une question après « stop » reste traitée.
+
+Si Parakeet est déjà actif, un ordre d’allumage ou d’extinction qui contredit la
+transcription est bloqué avant son envoi. Un contrôle qui tarde trop bloque aussi cet
+envoi. Sans transcription, seul le modèle vocal interprète la demande. Les commandes de
+groupe nécessitent une version de Cornelius qui accepte plusieurs cibles. Le bilan se
+fonde sur les états confirmés individuellement par Home Assistant.
 
 Dès qu’une autre conversation démarre sur le même serveur, l’option **Attendre la fin
 de la réponse avant de réécouter** de Localive, dans **Conversation**, peut imposer la

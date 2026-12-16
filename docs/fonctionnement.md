@@ -21,7 +21,7 @@ Chaque demande vocale entre dans le contexte de Realtime1 sous forme de WAV mono
 
 Localive peut lancer la génération dès la vérification de fin de phrase. Seul un tour validé avec le même contexte et les mêmes outils peut utiliser le résultat. Une reprise de parole annule le brouillon. Aucune action du brouillon ne part avant cette validation.
 
-La transcription pour la [mémoire de Cornelius](cornelius.md#mémoire-de-cornelius) s’exécute dans un traitement séparé après validation du tour. Une file bornée garde l’ordre des demandes. Le micro, les outils et la lecture ne dépendent jamais du résultat de Parakeet.
+La transcription pour la [mémoire de Cornelius](cornelius.md#mémoire-de-cornelius) s’exécute dans un traitement séparé après validation du tour. Une file bornée garde l’ordre des demandes. Realtime1 travaille directement sur la voix. Si Parakeet est actif, Localive utilise aussi son résultat pour vérifier un ordre domotique et pour distinguer un « stop » isolé d’une nouvelle demande. [Fonctionnement avec Cornelius](cornelius.md#micro-et-interruptions)
 
 Les [variantes de Realtime1](installation.md#choisir-realtime1) utilisent un encodeur audio partagé et llama.cpp b13331. Au lancement, Localive vérifie la présence des fichiers et la capacité audio annoncée par le moteur. Une installation incomplète reste accessible dans l’administration.
 
@@ -54,7 +54,7 @@ limité à 6 000 caractères.
   jamais de rafale de vieux audio.
 - **Annulation d'écho côté serveur (option)** : WebRTC AEC3 retire du micro la voix que Localive
   envoie. Cette option est désactivée par défaut. Le filtre textuel de Parakeet, quand il
-  est actif, concerne uniquement les demandes transmises à la mémoire.
+  est actif, écarte les échos avant la vérification des commandes et l’envoi à la mémoire.
 
 ## Recherche web
 

@@ -1,5 +1,11 @@
 # Journal des modifications
 
+## En cours
+
+- Les répétitions d’une même phrase sont écartées au sein d’une réponse, y compris après un appel d’outil.
+- Avec Cornelius, le bilan des lumières et prises reprend les états confirmés. Parakeet, déjà actif, peut bloquer une commande contradictoire avant envoi.
+- Le seuil de silence pendant une interruption passe de 700 à 480 ms par défaut. Les interruptions filtrées peuvent contribuer à la mémoire selon les autorisations du profil.
+
 ## 1.0.0 — 15 décembre 2026
 
 Localive 1.0 reçoit la voix du miroir et des satellites de Cornelius. **Realtime1-Mini-Thinker** comprend directement l’audio et choisit les outils. **Phonon** lit les réponses en français.

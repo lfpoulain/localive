@@ -158,6 +158,7 @@ class Utterance:
     unfinished: bool
     echo_reference: str = ""
     timings: dict[str, float] = field(default_factory=dict)
+    interrupted: bool = False
 
 
 @dataclass

@@ -60,7 +60,7 @@ async def test_estimate_before_calculation_never_reaches_voice_or_history(estima
         else:
             await c.session.on_user_text("Et en jours ?")
         await c.wait_turn()
-        assert len(c.chat.calls) == 3
+        assert len(c.chat.calls) == 2  # an accepted card never needs a third round
         assert [text for text, _ in c.tts.texts] == [speakable_french(correct)]
         for messages in [c.chat.calls[1][0], c.session.history[-1].messages]:
             call = next(m for m in messages if m.get("tool_calls"))
