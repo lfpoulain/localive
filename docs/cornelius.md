@@ -64,10 +64,23 @@ Cornelius demande la transcription quand la personne est seule, reconnue et auto
 
 L’accueil de Localive affiche l’état de **Parakeet** par session. Le premier chargement peut prendre du temps. Les réponses, les outils et le micro restent indépendants. Une demande encore en attente à la clôture peut manquer aux souvenirs. Le texte retenu est ensuite traité par le fournisseur d’extraction choisi dans Cornelius, qui peut être distant.
 
+## Débogage temporaire
+
+Dans Cornelius, un administrateur peut activer le **débogage complet** dans le
+**Journal** avant une conversation. Cornelius demande alors les mesures de temps
+et la transcription locale des demandes, même sans souvenir activé. Cette capture
+ne donne aucun droit d’écriture dans la mémoire du profil. Parakeet peut être
+indisponible ou terminer trop tard. Le texte transcrit peut différer de ce que
+Realtime1 a compris directement dans l’audio.
+
+Les traces détaillées restent en mémoire dans Cornelius pendant 15 minutes au
+maximum. Tout export enregistre une copie qui peut contenir des données privées.
+
 ## Micro et interruptions
 
 Dans **Conversation**, activez **Attendre la fin de la réponse avant de réécouter**.
 La colonne **Micro** de l’accueil passe de « En pause » à « Ouvert » à la fin de la lecture.
+Le miroir Cornelius affiche « Écoute en pause » puis « À l’écoute » sous l’orbe.
 Pour pouvoir interrompre de nouveau Cornelius, désactivez cette attente dans les deux applications.
 
 ## Dépannage

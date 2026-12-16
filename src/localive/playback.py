@@ -371,6 +371,8 @@ class Playback:
         await self.session.send(
             {
                 "type": "session.output_transcript.delta",
+                "turn_id": sentence.reply,
+                "interjection": sentence.wait_notice,
                 "item_id": "item_" + uuid.uuid4().hex[:16],
                 "delta": sentence.text + " ",
                 "start_ms": position * 1000 // RATE,

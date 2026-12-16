@@ -97,6 +97,7 @@ class Transcription:
                 if text:
                     await self.session.send({
                         "type": "session.input_transcript.delta",
+                        "turn_id": utterance.timings.get("turn_id"),
                         "item_id": "item_" + uuid.uuid4().hex[:16],
                         "delta": text,
                         "start_ms": utterance.start * 1000 // RATE,

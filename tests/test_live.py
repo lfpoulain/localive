@@ -109,6 +109,8 @@ async def test_wait_for_reply_waits_for_playback_then_accepts_a_new_request(clie
     assert not c.session.mic.held and not c.of("session.input_transcript.delta")
     speaking = [e for e in c.of("voice.state") if e["state"] == "speaking"]
     assert [e["interjection"] for e in speaking] == [True, False]
+    assert all(e["microphone"] == "held" for e in speaking)
+    assert c.of("voice.state")[-1]["microphone"] == "open"
     assert len(c.chat.calls) == 1
     c.chat.delay = 0
     await c.session.on_audio(loud)
@@ -153,6 +155,26 @@ async def test_wait_for_reply_can_be_switched_during_an_announcement(client):
     assert c.session.mic.held
     await c.wait_turn(count=2)
     assert not c.session.mic.held
+
+
+async def test_microphone_updates_even_without_a_change_of_phase(client):
+    c = client(script=["Une longue réponse."], tts_seconds=1.5)
+    await c.session.start({})
+    await c.session.on_user_text("Bonjour.")
+    for _ in range(100):
+        if c.session.state == "speaking":
+            break
+        await asyncio.sleep(.01)
+    assert c.session.state == "speaking"
+    for wait, expected in ((True, "held"), (False, "open")):
+        c.session.config.turn.wait_for_reply = wait
+        c.session.sync_microphone()
+        for _ in range(30):
+            if c.of("voice.state")[-1]["microphone"] == expected:
+                break
+            await asyncio.sleep(.01)
+        assert c.of("voice.state")[-1]["state"] == "speaking"
+        assert c.of("voice.state")[-1]["microphone"] == expected
 
 
 async def test_server_wait_cannot_be_cancelled_by_the_client_default(client):

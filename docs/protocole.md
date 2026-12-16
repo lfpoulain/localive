@@ -139,6 +139,20 @@ réflexion, elle choisit parmi les 12 phrases mélangées pour la session. Le jo
 indique quand le premier son de l’interjection est prêt. Les mesures de premier audio
 continuent à chronométrer la réponse elle-même.
 
+### État du micro et diagnostic
+
+`voice.state.microphone` vaut `open`, `held` ou `muted`. Localive signale aussi
+les changements de micro en cours de lecture. Le client peut donc afficher la pause
+effective sans la déduire du volume, d’une phase de silence ou de son propre réglage.
+
+`voice.user_turn` indique le silence attendu en millisecondes (`silence_ms`) et le
+numéro du tour dans la session (`turn_id`). Ce dernier permet de rapprocher les
+transcriptions entrantes et sortantes, même tardives, et les mesures `localive.turn`.
+Avec `localive.metrics`, le client reçoit aussi, lorsqu’ils sont disponibles, le score
+de fin de phrase (`smart_turn_score`), la durée d’analyse (`smart_turn_ms`) et
+l’avance du calcul anticipé (`early_ms`). Un champ absent ou nul signifie que la
+mesure est indisponible.
+
 ### Attendre la réponse avant de réécouter
 
 Localive applique ce mode si **le serveur ou le client** le demande. Le réglage serveur

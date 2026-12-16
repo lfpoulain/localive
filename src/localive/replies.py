@@ -295,6 +295,7 @@ class Replies:
         self.session = session
         self.pending: set[asyncio.Task] = set()
         self.early: EarlyReply | None = None
+        self._prefill: asyncio.Task | None = None
 
     def system_prompt(self) -> str:
         """Stable across a session, so llama.cpp keeps it (and the history) in its cache.
@@ -342,15 +343,19 @@ class Replies:
             lines.append("Observations récentes de la caméra :\n" + "\n".join(self.session.camera))
         return "\n".join(lines)
 
-    def _context(self, reserve: str = "", tools: list[dict] | None = None) -> list[dict[str, Any]]:
+    def _context(
+        self, reserve: str = "", tools: list[dict] | None = None, *, preview: Turn | None = None
+    ) -> list[dict[str, Any]]:
         """System prompt + history, oldest turns dropped to fit the brain's context window.
 
         Turns are dropped whole (a tool result never loses its call). The newest turn is
         always kept: its tool outputs are already capped by ``_tool_content``.
         """
-        keep = self.session.config.llm.history_turns
-        if len(self.session.history) > keep:
-            self.session.history = self.session.history[-keep:]
+        # A speculative request must never evict history, even at the window boundary.
+        history = self.session.history
+        if preview is not None:
+            history = [*history, preview]
+        history = history[-max(1, self.session.config.llm.history_turns):]
         system = {"role": "system", "content": self.system_prompt()}
         schemas = model_tools(self.session.tools if tools is None else tools)
         budget = (
@@ -359,15 +364,50 @@ class Replies:
             - CONTEXT_MARGIN_TOKENS
             - estimate_tokens(system["content"], schemas, reserve)
         )
-        sizes = [turn_tokens(turn) for turn in self.session.history]
-        while len(self.session.history) > 1 and sum(sizes) > budget:
-            self.session.history.pop(0)
-            sizes.pop(0)
-            log.info("Context full: oldest turn dropped (%d turns left)", len(self.session.history))
+        sizes = [turn_tokens(turn) for turn in history]
+        remaining = sum(sizes)
+        first = 0
+        while first < len(history) - 1 and remaining > budget:
+            remaining -= sizes[first]
+            first += 1
+        history = history[first:]
+        if preview is None:
+            if first:
+                log.info("Context full: %d old turns dropped (%d turns left)", first, len(history))
+            self.session.history = history
         messages: list[dict[str, Any]] = [system]
-        for turn in self.session.history:
+        for turn in history:
             messages += turn.messages
         return messages
+
+    def cancel_prefill(self) -> None:
+        if self._prefill is not None:
+            self._prefill.cancel()
+            self._prefill = None
+
+    def _prepare_next_window(self) -> None:
+        """Once the window slides, rebuild its common prefix while this answer plays."""
+        keep = self.session.config.llm.history_turns
+        chat = self.session.s.chat
+        if (
+            self.session.closed
+            or keep <= 1
+            or len(self.session.history) < keep
+            or not isinstance(chat, ChatClient)
+        ):
+            return
+        # A placeholder occupies the next user turn. Runtime estimates still bound the
+        # window, and the next real request rechecks its actual audio, tools and budget.
+        messages = self._context(
+            reserve=FINAL_ROUND_NOTE + self.context_note(),
+            preview=Turn([{"role": "user", "content": "Bonjour"}]),
+        )
+        if len(messages) <= 2:
+            return
+        self.cancel_prefill()
+        self._prefill = asyncio.create_task(chat.prefill(messages, self.session.tools or None))
+        self.pending.add(self._prefill)
+        self._prefill.add_done_callback(self._background_done)
 
     async def warm_up(self) -> None:
         """Pre-fill the model's prompt cache with the (long) Cornelius instructions."""
@@ -403,12 +443,12 @@ class Replies:
         system_note = UNFINISHED_NOTE if unfinished else None
         context = self.context_note()
         # Trim with the same audio budget as the final request.
-        self.session.history.append(Turn([heard_message(audio)]))
-        try:
-            prompt = self._context(reserve=(system_note or "") + FINAL_ROUND_NOTE + context,
-                                   tools=self.session.tools)  # fmt: skip
-        finally:
-            self.session.history.pop()
+        self.cancel_prefill()
+        prompt = self._context(
+            reserve=(system_note or "") + FINAL_ROUND_NOTE + context,
+            tools=self.session.tools,
+            preview=Turn([heard_message(audio)]),
+        )
         if context:
             add_note(prompt, context, label="Contexte")
         if system_note:
@@ -416,11 +456,13 @@ class Replies:
         early = EarlyReply(audio, prompt, self.session.tools or None)
         early.task = asyncio.create_task(early.run(self.session.s.chat))
         self.pending.add(early.task)
-        early.task.add_done_callback(self._early_done)
+        early.task.add_done_callback(self._background_done)
         self.early = early
 
-    def _early_done(self, task: asyncio.Task) -> None:
+    def _background_done(self, task: asyncio.Task) -> None:
         self.pending.discard(task)
+        if task is self._prefill:
+            self._prefill = None
         # A discarded prompt has no consumer. An adopted prompt re-raises via deltas().
         if not task.cancelled():
             task.exception()
@@ -437,11 +479,12 @@ class Replies:
         early, self.early = self.early, None
         if early is None:
             return None
-        if (
-            early.tools == tools
-            and early.prompt == prompt
-            and not (early.task is not None and early.task.cancelled())
-        ):
+        # A failed speculative request has exposed neither speech nor calls. Discard its
+        # buffered fragments and let the committed request use the normal path.
+        if early.task is not None and early.task.done():
+            if early.task.cancelled() or early.task.exception() is not None:
+                return None
+        if early.tools == tools and early.prompt == prompt:
             return early
         early.cancel()
         log.debug("Réponse anticipée abandonnée : %s", _difference(early, prompt, tools))
@@ -451,6 +494,7 @@ class Replies:
         self, user_text: str | None, system_note: str | None = None,
         *, audio: np.ndarray | None = None,
     ) -> None:
+        self.cancel_prefill()
         await self.session.set_state("thinking")
         self.session._mark("reply")
         delegation = ResponseDelegation(self.session)
@@ -690,4 +734,5 @@ class Replies:
                 )
                 break
         self.session._reply_written = True
+        self._prepare_next_window()
         await self.session.speech.wait_synthesized(mine)

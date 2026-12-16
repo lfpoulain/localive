@@ -114,6 +114,7 @@ class LiveSession:
         self.end_on_goodbye = self.config.turn.end_on_goodbye
         self._client_wait = False
         self._state_interjection = False  # voice.state "speaking" is a wait notice
+        self._reported_mic: str | None = None
         self._turn: dict[str, float] = {}  # timings of the current turn (monotonic seconds)
         self.base_instructions = ""
         self.delegation_instructions = ""
@@ -176,6 +177,7 @@ class LiveSession:
         interjection = interjection and state == "speaking"
         if (
             state != self._state
+            or self.microphone != self._reported_mic
             or interjection != self._state_interjection
             or (state == "thinking" and now - self._state_sent_at >= 1)
         ):
@@ -183,7 +185,10 @@ class LiveSession:
             self.sync_microphone()
             self._state_interjection = interjection
             self._state_sent_at = now
-            event: dict[str, Any] = {"type": "voice.state", "state": state}
+            self._reported_mic = self.microphone
+            event: dict[str, Any] = {
+                "type": "voice.state", "state": state, "microphone": self._reported_mic,
+            }
             if state == "speaking":
                 # A wait notice ("Je cherche ça…") is not the reply: the request is still running.
                 event["interjection"] = interjection
@@ -358,6 +363,7 @@ class LiveSession:
 
     async def interrupt(self) -> None:
         """Hard stop: silence now (used for "stop" and when nothing has been said yet)."""
+        self.replies.cancel_prefill()
         task, self._reply = self._reply, None
         if task and not task.done():
             task.cancel()
@@ -388,6 +394,7 @@ class LiveSession:
 
     async def finish_sentence(self) -> str:
         """Soft stop: let the sentence being said end, drop the rest. Returns what was said."""
+        self.replies.cancel_prefill()
         task, self._reply = self._reply, None
         if task and not task.done():
             task.cancel()
@@ -439,8 +446,12 @@ class LiveSession:
             self.replies.respond(None, system_note=note, audio=utterance.audio),
             utterance.timings,
         )
+        utterance.timings["turn_id"] = self._reply_id
         self.transcription.submit(utterance)
-        await self.send({"type": "voice.user_turn"})
+        await self.send({
+            "type": "voice.user_turn", "turn_id": self._reply_id,
+            "silence_ms": utterance.waited_ms, "microphone": self.microphone,
+        })
 
     async def on_user_text(
         self,
@@ -548,6 +559,9 @@ class LiveSession:
         """Announce the end of a turn once the reply is done *and* fully played."""
         while True:
             await asyncio.sleep(0.05)
+            # A change in the admin UI can pause or reopen the microphone mid-sentence.
+            if self._reported_mic != self.microphone and self._state:
+                await self.set_state(self._state, interjection=self._state_interjection)
             if self.mic.ducked_at and time.monotonic() - self.mic.ducked_at > 6.0:
                 self.mic.duck(False)  # nothing came of it: full voice again
             if not self._turn_open:
@@ -624,7 +638,7 @@ class LiveSession:
         )
 
     async def _report_turn(self, turn: dict[str, float]) -> None:
-        """Opt-in timings for the playground (``localive.turn``; Cornelius never asks)."""
+        """Timings requested by the client, without audio, text or tool payloads."""
         if not self.metrics or not turn:
             return
         origin = turn.get("endpoint") or turn.get("reply")
@@ -634,6 +648,10 @@ class LiveSession:
 
         await self.send({
             "type": "localive.turn",
+            "turn_id": turn.get("turn_id"),
+            "smart_turn_score": turn.get("smart_turn_score"),
+            "smart_turn_ms": turn.get("smart_turn_ms"),
+            "early_ms": turn.get("early_ms"),
             "asr_ms": round(turn["asr_ms"]) if "asr_ms" in turn else None,
             "endpoint_ms": round((turn["endpoint"] - turn["speech_end"]) * 1000)
             if "endpoint" in turn and "speech_end" in turn else None,

@@ -4,6 +4,15 @@ Cornelius envoie la voix sur WebRTC ou WebSocket. Localive utilise un seul modè
 
 ## Tours de parole
 
+Lorsque l’historique atteint sa limite, Localive prépare la prochaine fenêtre de
+contexte pendant la lecture de la réponse. Cette préparation est réservée au
+moteur local et cède la place à toute nouvelle demande. Elle ne modifie ni la
+limite de l’historique ni les outils exécutés.
+
+Si une phrase semble inachevée, Localive peut commencer le calcul en silence
+pendant l’hésitation. Il attend toujours la validation du tour avant de parler
+ou d’exécuter un outil. Si la personne reprend la parole, le calcul est écarté.
+
 Silero détecte la parole. Après une pause de 200 ms, Smart Turn évalue l’intonation pendant que Realtime1 peut anticiper la réponse. Si la personne reprend la parole, la vérification est annulée. Une phrase inachevée peut rester ouverte jusqu’à 3 s. Le modèle reçoit alors une consigne pour demander la suite.
 
 ## Écoute directe de la voix

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import time
@@ -56,7 +57,24 @@ class ChatClient:
     def __init__(self, http: aiohttp.ClientSession, config: LlmConfig, *, port: int = 8081) -> None:
         self.http = http
         self.config = config
-        self.endpoint = f"http://127.0.0.1:{port}/v1/chat/completions"
+        self._local_endpoint = f"http://127.0.0.1:{port}/v1/chat/completions"
+        self.endpoint = self._local_endpoint
+        self._streams = 0
+        self._prefill: asyncio.Task | None = None
+
+    async def prefill(self, messages: list[dict[str, Any]], tools: list[dict] | None) -> None:
+        """Use only the idle loopback engine. Never dispatch the generated token or tools."""
+        if self.endpoint != self._local_endpoint or self._streams:
+            return
+        self._prefill = asyncio.current_task()
+        try:
+            async for _ in self.stream(messages, tools, Completion(), max_tokens=1):
+                pass
+        except LlmError:
+            # A cache miss is harmless. Avoid logging prompt or provider data here.
+            log.debug("Préchargement de l’historique indisponible.")
+        finally:
+            self._prefill = None
 
     async def stream(
         self,
@@ -81,16 +99,23 @@ class ChatClient:
             body["tools"] = tools
             body["tool_choice"] = "auto"
         url = self.endpoint
-        _dump(body)
+        # All sessions share a single llama-server slot. Any foreground request wins.
+        warming = self._prefill is asyncio.current_task()
+        if not warming:
+            if self._prefill is not None:
+                self._prefill.cancel()
+            _dump(body)
         calls: dict[int, ToolCall] = {}
         reasoned = 0
         finished = False
         finish_reason = None
+        self._streams += 1
         try:
             async with self.http.post(
                 url,
                 json=body,
                 timeout=aiohttp.ClientTimeout(total=120, sock_read=60),
+                allow_redirects=False,
             ) as response:
                 if response.status != 200:
                     detail = (await response.text())[:300]
@@ -138,6 +163,8 @@ class ChatClient:
             raise LlmError(f"LLM unreachable at {url}: {exc}") from exc
         except (KeyError, IndexError, TypeError, AttributeError) as exc:
             raise LlmError("LLM returned malformed streaming content") from exc
+        finally:
+            self._streams -= 1
         if not finished and finish_reason is None:
             raise LlmError("LLM stream ended before completing the response")
         result.truncated = finish_reason not in {None, "tool_calls", "stop"}

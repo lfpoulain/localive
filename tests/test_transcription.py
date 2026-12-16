@@ -69,6 +69,11 @@ async def test_cornelius_can_enable_after_identification(client, manual):  # noq
     assert len(c.of("voice.user_turn")) == 3
     assert len(c.of("session.input_transcript.delta")) == 1
     assert [turn["asr_ms"] for turn in c.of("localive.turn")] == [None, 10, None]
+    assert [turn["turn_id"] for turn in c.of("voice.user_turn")] == [1, 2, 3]
+    assert all(turn["silence_ms"] >= 0 for turn in c.of("voice.user_turn"))
+    assert [turn["turn_id"] for turn in c.of("localive.turn")] == [1, 2, 3]
+    assert event["turn_id"] == 2
+    assert 2 in {item["turn_id"] for item in c.of("session.output_transcript.delta")}
     assert session.config.asr.enabled == manual
 
 

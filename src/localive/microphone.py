@@ -160,6 +160,15 @@ class Utterance:
     timings: dict[str, float] = field(default_factory=dict)
 
 
+@dataclass
+class _PendingPause:
+    start: int
+    end: int
+    voiced_ms: float
+    timings: dict[str, float]
+    speculating: bool = False
+
+
 class Microphone:
     def __init__(self, session: LiveSession) -> None:
         self.session = session
@@ -173,7 +182,7 @@ class Microphone:
         # End of turn.
         self.turn_task: asyncio.Task | None = None
         self._turn_key: tuple[int, int] = (-1, -1)  # (utterance, pause) already checked
-        self._unfinished: tuple[int, int] | None = None
+        self._unfinished: _PendingPause | None = None
 
     def start(self) -> None:
         self.segmenter = self.session.s.make_segmenter()
@@ -185,7 +194,7 @@ class Microphone:
         self.held = held
         log.info("%s micro %s", self.session.id, "en pause" if held else "rouvert")
         if held:
-            self._unfinished = None
+            self._discard_pause()
             if self.segmenter:
                 self.segmenter.reset()
             while not self.utterances.empty():
@@ -234,7 +243,11 @@ class Microphone:
                 self.duck(True, strong=False)  # a voice while it talks: lower at once
             elif event.kind == "end":
                 # Only a pause at the very end of this exact audio range is still relevant.
-                cached, self._unfinished = self._unfinished, None
+                cached = self._unfinished
+                if cached and (cached.start, cached.end) != (event.start, event.end):
+                    self._discard_pause()
+                    cached = None
+                self._unfinished = None
                 if event.audio is None:
                     log.info(
                         "Speech discarded: below %d ms of detected speech",
@@ -243,7 +256,11 @@ class Microphone:
                     if self.ducked_at:
                         self.duck(False)  # too short to be speech: a click, a cough
                     continue
-                await self._queue_utterance(event, unfinished=cached == (event.start, event.end))
+                await self._queue_utterance(
+                    event, unfinished=cached is not None, timings=cached.timings if cached else None
+                )
+        if self._unfinished:
+            self._check_pause(segmenter, self._unfinished)
         # Smart Turn checks the intonation at each pause.
         # Over the assistant's voice Smart Turn is not used (see _check_end_of_turn): wait for
         # a longer pause instead, so a short breath mid-sentence does not cut it.
@@ -279,7 +296,31 @@ class Microphone:
             else self.session.config.vad.silence_ms
         )
 
-    async def _queue_utterance(self, event: VadEvent, *, unfinished: bool = False) -> None:
+    def _discard_pause(self) -> None:
+        if self._unfinished and self._unfinished.speculating:
+            self.session.replies.cancel_early()
+        self._unfinished = None
+
+    def _check_pause(self, segmenter: Segmenter, pause: _PendingPause) -> None:
+        """Overlap inference with a long hesitation without accepting the turn early."""
+        if segmenter.utterance_start != pause.start or segmenter.voiced_ms != pause.voiced_ms:
+            self._discard_pause()
+        elif (
+            not pause.speculating
+            and segmenter.silence_ms >= 1250
+            and pause.voiced_ms >= self.session.config.vad.min_speech_ms
+            and self.session.replies.may_answer_early(False)
+        ):
+            # No speech, transcription or tools before commitment. The reply adopts the
+            # exact prompt only if the user really stops here, including the unfinished note.
+            self.session.replies.start_early(
+                segmenter.current_audio(trim_silence=True), unfinished=True
+            )
+            pause.speculating = True
+
+    async def _queue_utterance(
+        self, event: VadEvent, *, unfinished: bool = False, timings: dict[str, float] | None = None
+    ) -> None:
         assert event.audio is not None
         recent = time.monotonic() < self.session.output.last_audible + 1.5
         if recent and self.session.echo.repeats_playback(event.audio):
@@ -293,6 +334,7 @@ class Microphone:
                 heard_at=time.monotonic() - event.silence_ms / 1000,
                 waited_ms=event.silence_ms, unfinished=unfinished,
                 echo_reference=self.session.speech.spoken_recent if recent else "",
+                timings=timings or {},
             ))
         except asyncio.QueueFull:
             await self.session.warn("audio_backlog", "Trop de demandes audio en attente.")
@@ -346,15 +388,16 @@ class Microphone:
         )
         finished = probability >= self.session.config.turn.threshold
         log.debug("Smart Turn p=%.2f (%.0f ms)", probability, turn_ms)
+        timings = {} if over else {"smart_turn_score": probability, "smart_turn_ms": turn_ms}
         if not still_paused or not finished:
             self.session.replies.cancel_early()
             if still_paused:
-                self._unfinished = (key[0], key[0] + len(audio))
+                self._unfinished = _PendingPause(key[0], key[0] + len(audio), voiced_ms, timings)
             return
         self._unfinished = None
         event = segmenter.end_now()
         if event is not None and event.audio is not None:
-            await self._queue_utterance(event)
+            await self._queue_utterance(event, timings=timings)
         else:
             self.session.replies.cancel_early()
             self.duck(False)
